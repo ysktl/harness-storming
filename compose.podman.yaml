@@ -1,0 +1,14 @@
+# rootless podman 用の上書き。compose.yaml と重ねて使う:
+#   podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
+#
+# rootless podman では、コンテナの uid 1000 がホストの別の uid（subuid）に写るので、ホストの data/ に書けない。
+# keep-id でホストの利用者の uid をそのままコンテナに写す（root ではない。data/ を 777 にする必要もない）。
+# keep-id は pod と併用できないので、pod を作らない。
+x-podman:
+  in_pod: false
+
+services:
+  brainstorm:
+    userns_mode: keep-id
+  brainstorm-offline:
+    userns_mode: keep-id

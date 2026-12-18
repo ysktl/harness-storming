@@ -1,4 +1,4 @@
-import type { ChatPrompt, HarnessConfig, LlmClient, LlmOptions, RateLimitRule } from "../harness/types.ts";
+import type { ChatPrompt, Embedder, HarnessConfig, LlmClient, LlmOptions, RateLimitRule } from "../harness/types.ts";
 
 /** 枠が空くまでの待ちが長すぎるときに投げる。RoutedLlm は rate_limited として別モデルへ切り替える。 */
 export class RateLimitWaitError extends Error {
@@ -58,8 +58,8 @@ export class RateLimiter {
     this.clock = clock;
   }
 
-  /** 枠を確保し、解放関数を返す。 */
-  async acquire(key: string, signal?: AbortSignal): Promise<() => void> {
+  /** 枠を確保し、解放関数を返す。maxWaitMs を省くと設定の max_wait_ms を使う（Infinity なら必ず待つ）。 */
+  async acquire(key: string, signal?: AbortSignal, maxWaitMs = this.maxWaitMs): Promise<() => void> {
     const rule = this.rules[key] ?? this.rules.default;
     let lane = this.lanes.get(key);
     if (!lane) this.lanes.set(key, (lane = { starts: [], active: 0, waiters: [] }));
@@ -83,7 +83,7 @@ export class RateLimiter {
           return release;
         }
         const wait = l.starts[0]! + WINDOW_MS - now;
-        if (wait > this.maxWaitMs) throw new RateLimitWaitError(key, wait);
+        if (wait > maxWaitMs) throw new RateLimitWaitError(key, wait);
         await this.clock.sleep(wait, signal);
       }
     } catch (e) {
@@ -117,6 +117,31 @@ export class RateLimitedLlm implements LlmClient {
     try {
       this.budget.take();
       return await this.inner.complete(model, prompt, options);
+    } finally {
+      release();
+    }
+  }
+}
+
+/** 埋め込みには代わりのモデルが無いので、枠が空くまで待つ。 */
+export class RateLimitedEmbedder implements Embedder {
+  readonly id: string;
+  private readonly inner: Embedder;
+  private readonly limiter: RateLimiter;
+  private readonly key: string;
+
+  constructor(inner: Embedder, limiter: RateLimiter, key: string) {
+    this.inner = inner;
+    this.limiter = limiter;
+    this.key = key;
+    this.id = inner.id;
+  }
+
+  async embed(texts: string[]): Promise<number[][]> {
+    if (texts.length === 0) return [];
+    const release = await this.limiter.acquire(this.key, undefined, Number.POSITIVE_INFINITY);
+    try {
+      return await this.inner.embed(texts);
     } finally {
       release();
     }

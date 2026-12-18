@@ -2,7 +2,7 @@
 
 ## 実装状況（2026-12-18）
 
-S1〜S6 をすべて実装した。
+S1〜S7 をすべて実装した。S7 は当初「今後」に置いた 4 項目と、実モデルの代わりに使う検証の仕組みである。
 
 | 項目 | 実装 |
 |---|---|
@@ -12,8 +12,9 @@ S1〜S6 をすべて実装した。
 | S4 サンドボックス | `Dockerfile`・`compose.yaml`。非 root・読み取り専用ルート FS・全 capability 削除・Node の権限モデル。pi 子プロセスへ渡す環境変数を許可リストに絞る（`PiCliLlm`） |
 | S5 ループ量産 | `src/harness/loop.ts` の `runLoop` と CLI の `loop`。run を並行に回し、run 間でも反発をかける。1 run 内の生成モデルも並列に呼ぶ |
 | S6 契約 | エラーコード `forbidden`・`quota_exceeded` を追加。新しい結果 `brainstorm.loop.v1` |
+| S7 残りの項目と擬似実機検証 | egress プロキシ（`src/sandbox/egress_proxy.ts`）、冷却状態の保存（`data/model_health.json`）、プロセス間ロック（`src/storage/lock.ts`）、埋め込みの流量制限（`RateLimitedEmbedder`）。偽 pi・偽 OpenRouter・CI（`.github/workflows/ci.yml`） |
 
-コンテナは `podman build --build-arg INSTALL_PI=0` で組み立て、compose と同じ制限（非 root・読み取り専用・capability なし・ネットワークなし）で `loop --mock --offline` が通ること、`data/` の外への書き込みが拒否されること、principal `agent` の `loop` が終了コード 4 になることを確かめた。pi を入れたイメージで実モデルを呼ぶ確認はしていない（pi が `OPENROUTER_API_KEY` を読む前提）。外向き通信を OpenRouter だけに絞る egress プロキシは未実装（「今後」を参照）。
+コンテナは `podman build --build-arg INSTALL_PI=0` で組み立て、compose と同じ制限（非 root・読み取り専用・capability なし・ネットワークなし）で `loop --mock --offline` が通ること、`data/` の外への書き込みが拒否されること、principal `agent` の `loop` が終了コード 4 になることを確かめた。S7 のあと、`scripts/ci-container-check.sh` を podman-compose で通した。egress プロキシ経由で OpenRouter に届き、許可リストに無いホストと、プロキシを通らない直接の通信は届かなかった。実モデルを呼ぶ確認は、方針どおり S7 の擬似検証で代えている。pi が `OPENROUTER_API_KEY` を読むことは、まだ前提のままである。
 
 ## 目的
 
@@ -147,7 +148,7 @@ default: { role: admin }
 
 オフラインの確認用に `network_mode: none` のサービス（`brainstorm-offline`）も用意する。
 
-**2. Node の権限モデル** — コンテナの中では `node --permission` で起動する。読めるのはアプリのディレクトリ、書けるのは `data/` だけにする。子プロセスは pi の起動にだけ必要なので `--allow-child-process` を付ける。`--allow-addons` と `--allow-worker` は付けない。子プロセスは Node の権限モデルの外で動くので、pi に対する境界はコンテナ（1）と環境変数の絞り込み（3）が受け持つ。
+**2. Node の権限モデル** — コンテナの中では `node --permission` で起動する。読めるのはアプリのディレクトリ、書けるのは `data/` だけにする。子プロセスは pi の起動にだけ必要なので `--allow-child-process` を付ける。`--allow-addons` と `--allow-worker` は付けない。権限モデルは子プロセスの node（pi）にも引き継がれる（S9 で実機で確かめた。当初は「外で動く」と誤って書いていた）。そのため pi に読ませるのは、自分のパッケージ・一時的なホーム・pi が探しに行く存在しない 2 つのパス（`/.agents/skills`・`/.git`）だけで、書けるのは `data/` とホームだけになる。
 
 **3. pi 子プロセスの環境変数** — `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`PATH` `HOME` `LANG` `LC_*` `TMPDIR` `XDG_*` `PI_*` `OPENROUTER_API_KEY` と proxy・CA 証明書の設定）。ホストにある他サービスのトークンは渡らない。pi は今までどおり `--no-tools --no-extensions --no-mcp` などで、ツール実行を一切しない状態で呼ぶ。
 
@@ -205,9 +206,99 @@ loop:
 | `loop` | 指定数の run を並行に回す。run 間で同じ案が選ばれない。予算・連続失敗・時間・Ctrl-C 相当の合図で止まる |
 | CLI | `BRAINSTORM_PRINCIPAL=agent` の `loop` が終了コード 4 になり、`run` は通る。`loop` の人間向け出力と `--json` |
 
-## 今後
+## S7. 残りの項目と擬似実機検証
 
-- **egress の制限:** コンテナからの外向き通信を OpenRouter のドメインだけに絞る。許可リスト付きの転送プロキシを別コンテナで立て、アプリのコンテナは内部ネットワークだけに置く。pi は `HTTPS_PROXY` を通す（環境変数の許可リストには入れてある）。
-- **冷却状態の永続化:** 今はプロセス内だけ。単発の CLI 実行が続く使い方では、`data/model_health.json` に残すと 402 のモデルを毎回試さずに済む。
-- **複数プロセスの同時書き込み:** `facet_stats.json` と `clusters.json` は 1 プロセス内では安全だが、`loop` を 2 本同時に走らせると上書きが競合しうる。ロックファイルか、統計も追記ログにして読み込み時に畳み込む形にする。
-- **埋め込み API の流量制限:** `embedding.provider: openrouter` のときの埋め込み呼び出しは、まだ `RateLimitedLlm` の外にある。
+### egress の許可リスト
+
+`src/sandbox/egress_proxy.ts` は依存のない転送プロキシで、`CONNECT`（HTTPS）と平文 HTTP の絶対 URI を扱う。
+
+- 許可するのは `EGRESS_ALLOW`（既定は `openrouter.ai`）と、`config/seeds.yaml` の rss ソースのホストだけ。ポートを書かなければ HTTPS は 443、HTTP は 80 だけを許す。IP アドレスの直指定は常に拒否する。
+- 判断は 1 行ずつ JSON で標準エラーに書く（監査ログ）。
+- `compose.yaml` では、アプリを外に出られない `sandbox` ネットワーク（`internal: true`）にだけ置き、プロキシだけを `sandbox` と `egress` の両方につなぐ。アプリには `HTTPS_PROXY` と `NODE_USE_ENV_PROXY=1` を渡す。Node の `fetch`（RSS と埋め込み）と、pi の子プロセスの両方がプロキシを通る。
+
+### 冷却状態の保存
+
+`RoutedLlm` は呼び出しのたびに `data/model_health.json` を読んで、他のプロセスが記録した冷却を取り込む。冷却を足すときは、ロックの中で読んで合わせ、遅い方の時刻を残して書く。明けた記録は読むときに捨てる。モックの実行は保存しない。
+
+### プロセス間ロック
+
+`withFileLock(path, fn)` は `<path>.lock` を排他作成（`O_EXCL`）して同期関数を実行する。持ち主が落ちて残ったロックは 30 秒で奪い、5 秒取れなければ失敗する。`facet_stats.json` の更新（`updateStats`）と `model_health.json` の更新に使う。`clusters.json` は丸ごと置き換えるだけで、書き込みは一時ファイルからの rename で原子的なので、ロックは要らない。`history.jsonl` と `vectors.jsonl` は 1 行ずつ追記するだけである。
+
+### 埋め込みの流量制限
+
+`withLimits(embedder, limiter)` が、OpenRouter の埋め込みをモデル呼び出しと同じ `openrouter` の枠に入れる。埋め込みには代わりのモデルが無いので、`max_wait_ms` を超えても失敗させずに待つ。
+
+### 実モデルの代わりに使う検証
+
+実モデルは課金や混雑で結果が揺れ、CI から呼べない。そこで、実モデルを呼ぶ経路の外側（子プロセス、pi の modelRegistry、HTTP）だけを偽物に差し替え、ハーネスのコードはそのまま通す。
+
+| 経路 | 偽物 | 確かめること |
+|---|---|---|
+| CLI → `PiCliLlm` → pi の子プロセス | `tests/fixtures/fake-pi.ts`（`PI_BIN` で差し替え） | pi を隔離するフラグがすべて付く。許可リスト外の環境変数（例 `GITHUB_TOKEN`）が渡らない。402 で切り替え、冷却がファイルに残り、次のプロセスでは失敗したモデルを呼ばない。429 の `retry-after` の秒数だけ冷却する。pi が無ければ再試行せず `run_failed` |
+| pi 拡張 → `PiRegistryLlm` → `ctx.modelRegistry` | 偽の modelRegistry | ツールが契約どおりの結果を返す。503 で切り替える。principal `agent` が記録される |
+| `OpenRouterEmbedder` → `/embeddings` | ローカルの HTTP サーバ | Bearer 認証。index 順に並べ直す。同時実行数の制限が埋め込みにも効く |
+| コンテナと egress | 実際の compose（CI の `container` ジョブ） | 非 root・読み取り専用・capability 0・`data/` の外へは書けない・RBAC。OpenRouter にはプロキシ経由で届き、他のホストと直接の通信は届かない |
+
+CI（`.github/workflows/ci.yml`）は Node 24 と 26 で型検査とテストを回し、イメージを組んで `scripts/ci-container-check.sh` を実行する。このスクリプトは使い捨ての `BRAINSTORM_DATA` を使うので、手元で回しても `./data` の履歴を汚さない。
+
+### 残る前提
+
+- pi が `OPENROUTER_API_KEY` と `HTTPS_PROXY` を読むこと（偽 pi では確かめられない）。実鍵で `docker compose run --rm brainstorm run` を 1 回回して確かめる。
+- `NODE_USE_ENV_PROXY` は Node 24.5 以降が必要。イメージは `node:24` の最新を使う。
+
+## S8. コスト最適化と性能（2026-12-18）
+
+`node scripts/bench.ts 200 4`（モック LLM・ハッシュ埋め込み、200 run・4 並行）で測った。数字はこのマシンでの 1 回の値で、傾向を見るためのもの。
+
+| 指標 | 変更前 | 変更後 |
+|---|---:|---:|
+| 200 run の所要時間 | 45.4 秒 | 10.7 秒 |
+| 1 run の時間（最初の 1/4 → 最後の 1/4） | 42 → 434 ms | 11 → 112 ms |
+| 1 run あたりのモデル呼び出し | 6.12 | 5.78 |
+| 1 run あたりの埋め込み呼び出し | 生成モデル数（＋再発散） | 1（＋再発散） |
+| 200 run 後の `vectors.jsonl` | 32 MB | 18 MB |
+
+### 性能
+
+CPU プロファイルでは、変更前の時間の 60% がコサイン類似度、31% が JSONL の読み直しと解析だった。
+
+- **差分読み込み（`JsonlTail`）:** `history.jsonl` と `vectors.jsonl` を、前回読んだ位置から先だけ読んで解析する。ファイルが縮んだり置き換わったりしたら読み直す。他のプロセスの追記も拾う。
+- **クラスタの差分更新（`LeaderClusters`）:** 貪欲リーダー法はリーダーが動かないので、新しい案だけを足せば全点で計算し直したのと同じ結果になる。run のたびに履歴全体を再クラスタリングするのをやめた。
+- **内積で比べる（`unitSimilarity`）:** 埋め込みは L2 正規化済みなので、コサインのノルム計算を省く。
+- **共有索引から保存済みを外す（`InFlightIndex`）:** loop の共有索引には実行中の run の案だけを置き、保存し終えたら外す。ゲートは毎回、履歴を差分で読み直す。以前は保存済みの案を履歴と共有索引で二重に比べていた。
+- **ベクトルの丸め:** 保存時に小数 6 桁に丸める。
+
+残る時間のほとんどは、類似度ゲートでの履歴全体との比較（履歴の件数に比例）である。並びを型付き配列にしても 15% 以内しか変わらなかったので、手を入れていない。さらに速くするなら、近似最近傍探索か `history_window` を使う。
+
+### コスト
+
+- **埋め込みをまとめる:** 生成モデルの出力を 1 回の埋め込み呼び出しにまとめる。`embedding.provider: openrouter`（有料）のときの呼び出し数が、生成モデルの数から 1 になる。モデルごとにゲートを通すのと結果は同じ。
+- **意味のない採点を省く:** 候補が `top_k` 以下なら、採点しても選出は変わらない（全件が選ばれ、ワイルドカードの残りも無い）。そのときは採点の呼び出しを省き、推定スコアは null にする。軸への報酬は 0 にする（候補が少ない＝飽和した組み合わせ）。`selection.skip_scoring_when_all_selected: false` で元に戻せる。
+- **呼び出せないものは再試行しない:** pi が見つからないとき（`ENOENT`）と予算切れは、待っても直らないので再試行しない。
+
+構造化（自由記述 → JSON）の呼び出しを生成モデルをまたいでまとめる案は採らなかった。仕様の「自由記述で生成し、別ステップで構造化する」は守れるが、出力が長くなり、`max_tokens`（4000）で途中で切れる恐れがある。
+
+## S9. rootless podman での実機確認と修正（2026-12-18）
+
+利用者が `podman-compose run --rm brainstorm run` を実行したところ、次の 2 つで失敗した。
+
+| 症状 | 原因 | 修正 |
+|---|---|---|
+| `spawn pi ENOENT` | 検証用に `INSTALL_PI=0` で組んだイメージが、同じタグ `harness-storming:local` で残っていた。compose はタグがあれば組み直さない | compose のイメージ名を `BRAINSTORM_IMAGE` で変えられるようにし、CI と `ci-container-check.sh` は `harness-storming:ci` を使う。CLI は実モデルの run の前に pi の有無を確かめる（`environment`、終了コード 5） |
+| `EACCES: /app/data/history.jsonl` | rootless podman はコンテナの uid 1000 をホストの subuid に写すので、ホストの `data/` に書けない | `compose.podman.yaml`（`userns_mode: keep-id`、pod なし）。CLI はモデルを呼ぶ前にデータディレクトリに書けるか確かめる |
+
+直したあと、ダミーの鍵で同じコマンドを通した。
+
+- pi が見つかり、`OPENROUTER_API_KEY` を読み、`egress-proxy` を通って OpenRouter に届いた（プロキシのログに `openrouter.ai:443 allowed`）。OpenRouter はダミーの鍵に 401 を返した。これで「pi が `OPENROUTER_API_KEY` と `HTTPS_PROXY` を読む」という前提が確かめられた。
+- 結果は、ホストの利用者の権限で使い捨ての `BRAINSTORM_DATA` に書かれた。
+- `COMPOSE="podman-compose -f compose.yaml -f compose.podman.yaml" scripts/ci-container-check.sh` もすべて通った。
+
+途中でわかったこと:
+
+- Node の権限モデルは子プロセスの node（pi）にも引き継がれる。pi は `--no-skills` でも上位ディレクトリの `.agents/skills` と `.git` を探すので、その 2 つのパスだけ読ませる。CLI の pi の有無の確認も権限モデルに阻まれるので、entrypoint が pi の実体のパスを `PI_BIN` に入れ、そのパッケージだけを読めるようにする。
+- 401（鍵の誤り）は、どのモデルでも同じ鍵を使うので、切替も再試行もせずに止める（`AuthFailedError`）。以前は 1 モデルにつき 3 回呼んでいた。
+- pi のエラーメッセージから、Node が出す定型の警告（SecurityWarning）を除く。
+
+ほかに、検証の後始末の不備が 2 つあった。どちらも直した。
+
+- 最初の版の `ci-container-check.sh` が、リポジトリの `data/` を 777 にし、ダミーの `secrets/openrouter_api_key` を残していた。`data/` は 755 に戻し、ダミーの鍵は消した。今のスクリプトは、使い捨ての data とダミーの鍵（`OPENROUTER_KEY_FILE`）だけを使う。

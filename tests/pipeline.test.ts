@@ -80,7 +80,8 @@ test("critic diverges again when too few candidates pass", async () => {
 
 test("one failing generator model is recorded and the run continues", async () => {
   const deps = mockDeps();
-  const failing = deps.config.harness.generator_models[0]!;
+  deps.config.harness.generator_models = ["a/model", "b/model"];
+  const failing = "a/model";
   const inner = deps.llm;
   const llm: LlmClient = {
     complete: (model: string, p: ChatPrompt, o) => (model === failing && p.user.includes("step: generate") ? Promise.reject(new Error("boom")) : inner.complete(model, p, o)),
@@ -123,4 +124,25 @@ test("saturated clusters from history feed the anti-pattern list", async () => {
   const res = await runBrainstorm({ runId: "sat-2" }, deps);
   const stat = deps.config.harness.static_anti_patterns;
   assert.ok(res.record.facets.anti_patterns.length > stat.length, "no cluster labels were added");
+});
+
+test("cost: generator outputs are embedded in one call, and scoring is skipped when every candidate is selected anyway", async () => {
+  const deps = mockDeps();
+  const h = deps.config.harness;
+  h.critic_rounds = 0;
+  h.selection.top_k = 100; // 候補は必ず top_k 以下 → 採点しても選出は変わらない
+  const embedCalls: number[] = [];
+  const embedder = { id: deps.embedder.id, embed: (texts: string[]) => (embedCalls.push(texts.length), deps.embedder.embed(texts)) };
+
+  const res = await runBrainstorm({ runId: "cheap" }, { ...deps, embedder });
+  assert.equal(embedCalls.length, 1, "one embedding request for all generator models");
+  assert.equal(embedCalls[0], res.record.ideas.length);
+  assert.equal(deps.llm.calls.filter((c) => c.step === "evaluate").length, 0, "no scoring call");
+  const selected = res.record.ideas.filter((i) => i.reject_reason === null);
+  assert.ok(selected.length > 0 && selected.every((i) => i.scores === null), "skipped runs carry no estimated scores");
+  assert.ok(res.record.ideas.filter((i) => i.reject_reason === "not_selected").length === 0);
+
+  h.selection.skip_scoring_when_all_selected = false;
+  await runBrainstorm({ runId: "scored" }, deps);
+  assert.equal(deps.llm.calls.filter((c) => c.step === "evaluate").length, 1, "the switch turns the skip off");
 });

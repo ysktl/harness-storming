@@ -14,8 +14,9 @@ See [docs/plan.md](docs/plan.md) for the design and [the original specification]
 ## Requirements
 
 - Node.js 24 or later (runs `.ts` files directly)
-- The `pi` CLI and provider credentials for the models you use (the default configuration uses free OpenRouter models)
-  - Check credentials with `pi auth check --provider openrouter`
+- [ollama](https://ollama.com) and a generation model (the default configuration uses `qwen3:8b`, which runs in about 8 GB of VRAM)
+  - Set up with `ollama pull qwen3:8b`; check with `ollama list`
+- Only for cloud models (`openrouter/...` and so on): the `pi` CLI and provider credentials (check with `pi auth check --provider openrouter`)
 
 ## Setup
 
@@ -76,7 +77,7 @@ run 9de84901  2026-12-18 18:29   テーマ: なし
   node src/cli.ts report --run-id 9de84901    # HTML で見る
 ```
 
-Human-readable output uses Japanese labels because the ideas themselves are Japanese. Scores are estimates by the scoring model. Free models can take several minutes per run. Progress is printed to standard error; in a terminal it shows the step number and elapsed time, for example `[3/5 生成] … (1:42)`.
+Human-readable output uses Japanese labels because the ideas themselves are Japanese. Scores are estimates by the scoring model. With the local qwen3:8b on a GPU like an RTX 4070 Ti, a run takes about a minute; free cloud models can take several minutes. Progress is printed to standard error; in a terminal it shows the step number and elapsed time, for example `[3/5 生成] … (1:42)`.
 
 ### Idea IDs
 
@@ -146,6 +147,7 @@ node src/cli.ts loop --runs 20 --theme "local transport" --mock --offline
 | 2 | Invalid input or an option this version does not support | `invalid_input`, `unsupported_option` |
 | 3 | Unknown ID, or a `run_id` reused with different inputs | `not_found`, `run_id_conflict` |
 | 4 | Not permitted by `config/rbac.yaml`, or the hourly run quota is used up | `forbidden`, `quota_exceeded` |
+| 5 | The data directory is not writable, or pi is missing. Checked before any model call. | `environment` |
 
 Scores in the output are estimates by the scoring model, not measurements.
 
@@ -178,7 +180,7 @@ The tool definitions live in `src/agent/tools.ts` and do not depend on pi, so ot
 
 Once you trust this project in pi, the extension under `.pi/extensions/` loads automatically.
 
-When run as a pi extension, `temperature` and `max_tokens` are applied as configured. The CLI uses model defaults, so use the extension for models with lower output limits.
+`ollama/` models are called directly from both the CLI and the pi extension, so `temperature` and `max_tokens` apply as configured. For models called through pi, the CLI uses model defaults; the extension applies the configured values.
 
 ## Configuration
 
@@ -195,18 +197,19 @@ Frequently changed settings:
 
 | Setting | Default | Description |
 |---|---:|---|
-| `generator_models` | Two free models | pi model IDs (`provider/model`) used for generation. Multiple models enable mixed-model generation. |
+| `generator_models` | `ollama/qwen3:8b` | Model IDs (`provider/model`) used for generation. `ollama/<name>` calls the local ollama; other IDs go through pi. Multiple models enable mixed-model generation. |
 | `temperature` | `0.9` | Values above `1.2` are rejected. Diversity comes from seeds and facets. |
 | `similarity_threshold` | `0.82` | Ideas at or above this similarity to earlier ideas are discarded. |
 | `min_candidates` | `6` | If fewer ideas pass, generate more while avoiding existing ideas. |
 | `selection.top_k` / `wildcards` | `3` / `1` | Number of ideas to keep. |
-| `embedding.provider` | `hash` | `hash` is local and needs no API; `openrouter` detects semantic similarity and requires credits. |
+| `embedding.provider` | `hash` | `hash` is local and needs no API. `ollama` detects semantic similarity; pull `embedding.model` first (for example `ollama pull bge-m3`). `openrouter` requires credits. |
+| `ollama.base_url` / `num_ctx` / `think` | `http://127.0.0.1:11434` / `8192` / `false` | Where ollama runs (the `OLLAMA_BASE_URL` environment variable takes precedence), the context length, and whether the model thinks. qwen3 is several times faster with thinking off. |
 
-| `routing.fallback_models` | Two free models | Models to try, in order, when a model fails or is cooling down. |
-| `rate_limits.providers` | `openrouter`: 20 rpm, 4 at a time | Outgoing request limits per provider. |
-| `loop.concurrency` / `max_calls` | `2` / `300` | Defaults for `loop`. |
+| `routing.fallback_models` | None | Models to try, in order, when a model fails or is cooling down. Add pi model IDs to fall back to the cloud. |
+| `rate_limits.providers` | `ollama`: 1 at a time; `openrouter`: 20 rpm, 4 at a time | Request limits per provider. |
+| `loop.concurrency` / `max_calls` | `1` / `300` | Defaults for `loop`. |
 
-Find model IDs with `pi --list-models <search term>`.
+List ollama models with `ollama list`, and pi model IDs with `pi --list-models <search term>`.
 
 ## Security and permissions
 
@@ -228,7 +231,7 @@ The design is in [`docs/security-throughput-plan.md`](docs/security-throughput-p
 
 The pi tools that the model calls always act as the principal `agent` (role `operator`, 10 runs per hour by default). The CLI and pi slash commands act as `$BRAINSTORM_PRINCIPAL`, or the OS user name. Names not listed get the `default` role, which is `admin` for local use. Runs and reviews record the principal as `actor`. Principals are asserted by whoever starts the process. They are not authenticated, so on a shared machine set `default` to `viewer` and fix `BRAINSTORM_PRINCIPAL` in the launcher.
 
-**Container sandbox.** `compose.yaml` runs the CLI as a non-root user with a read-only root file system, no Linux capabilities, `no-new-privileges`, and limits on processes, memory and CPU. Only `data/` is writable, `config/` is mounted read-only, and the API key comes from a secret file. Inside the container, Node's permission model limits reads to the app and writes to `data/`. The pi subprocess only receives allow-listed environment variables, so other credentials on the host are not passed to it.
+**Container sandbox.** `compose.yaml` runs the CLI as a non-root user with a read-only root file system, no Linux capabilities, `no-new-privileges`, and limits on processes, memory and CPU. Only `data/` is writable (`BRAINSTORM_DATA` selects another directory), `config/` is mounted read-only, and the API key comes from a secret file. The app container sits on an internal network with no route out; outgoing traffic goes through `egress-proxy`, which allows only `EGRESS_ALLOW` (default `openrouter.ai`) and the RSS hosts in `config/seeds.yaml`, and logs every decision. Inside the container, Node's permission model limits reads to the app and pi's package, and writes to `data/` and a temporary home. pi inherits the same limits. The pi subprocess only receives allow-listed environment variables, so other credentials on the host are not passed to it.
 
 ```bash
 mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
@@ -237,7 +240,18 @@ docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 docker compose run --rm brainstorm-offline        # mock run with no network
 ```
 
-The image installs pi from npm and assumes that pi reads `OPENROUTER_API_KEY`. Build with `--build-arg INSTALL_PI=0` for mock-only use.
+With rootless podman, add `compose.podman.yaml`. Rootless podman maps the container's uid to a different host uid, so without it the container cannot write `data/`. The override maps your own uid into the container (still not root):
+
+```bash
+podman-compose -f compose.yaml -f compose.podman.yaml build brainstorm
+podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
+```
+
+If you ran an earlier version that created a pod, run `podman-compose down` once first.
+
+Cooldowns are saved in `data/model_health.json`, so a model that returned 402 is skipped by later processes too. Updates to `facet_stats.json` are locked, so several `loop` processes can share one history.
+
+The image installs pi from npm. pi reads `OPENROUTER_API_KEY` and goes out through the proxy (verified with a dummy key: OpenRouter answered 401 through `egress-proxy`). Build with `--build-arg INSTALL_PI=0` and a different tag (for example `harness-storming:ci`) for mock-only use, so it does not replace the image with pi.
 
 ## Stored data
 
@@ -264,15 +278,23 @@ Delete `data/` to start without history. Use `--data <dir>` to keep separate his
 |---|---|
 | `402 … requires more credits` | The model has insufficient credits. The run switches to `routing.fallback_models` automatically. To stop trying the model, change `generator_models` to `:free` models or add credits. |
 | `429 … rate-limited upstream` | A free model is busy. The model cools down and the run switches to the next fallback. If every model is cooling down, the run waits and retries. |
+| `error (environment): cannot write …/data/history.jsonl` | The data directory is not writable for the container's user. With rootless podman, add `-f compose.podman.yaml`. |
+| `error (environment): cannot reach ollama` | ollama is not running. Start it with `ollama serve`, or point `OLLAMA_BASE_URL` at it. |
+| `error (environment): ollama does not have …` | The model is not pulled. Run the `ollama pull …` command shown. |
+| `error (environment): pi was not found` | The configuration names a model that goes through pi, but pi is missing. In the container, the image was built without pi; rebuild it: `docker compose build brainstorm`. |
+| `authentication failed … check the API key` | The key in `secrets/openrouter_api_key` is wrong. Runs stop without retrying or switching models. |
 | `error (forbidden)` / `error (quota_exceeded)` | The principal lacks the permission or used up its hourly runs. See `config/rbac.yaml`. |
-| `Response was truncated` | The model's output limit was reached. Reduce `ideas_per_model` or run from the pi extension to apply `max_tokens`. |
+| `Response was truncated` | The model's output limit was reached. The run switches to the next fallback model. To stop it happening, reduce `ideas_per_model` or run from the pi extension to apply `max_tokens`. |
+| `timed out after 180s` / `still waiting for the model` | Free models can take minutes to write `ideas_per_model` ideas. A timed-out model cools down and the run switches to the next fallback; each retry is printed. Lower `ideas_per_model` for faster calls, or raise `llm_timeout_ms`. |
 | `seed source … unavailable` | RSS could not be fetched. Static seeds are used automatically. |
-| `all generator models failed` | Every model failed. Check the errors in `history.jsonl` and verify credentials with `pi auth check`. |
+| `all generator models failed` | Every model failed. Check the errors in `history.jsonl`. For ollama, check that the model loads with `ollama ps`; for models through pi, verify credentials with `pi auth check`. |
 
 ## Development
 
 ```bash
-npm test            # Unit and pipeline tests (mocked; no network required)
+npm test            # Unit, pipeline and pseudo-real tests (mock LLM, fake pi, fake OpenRouter; no network)
+scripts/ci-container-check.sh   # Sandbox and egress checks with docker compose (COMPOSE=podman-compose also works)
+node scripts/bench.ts 200 4      # Throughput benchmark with the mock model (no network)
 npm run typecheck   # Type checking
 ```
 

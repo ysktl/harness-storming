@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
-import { childEnv } from "../src/adapters/llm.ts";
+import { childEnv, locatePi, PiCliLlm, withoutNodeWarnings } from "../src/adapters/llm.ts";
 import { BudgetExceededError, CallBudget, type Clock, RateLimitedLlm, RateLimiter, RateLimitWaitError } from "../src/adapters/ratelimit.ts";
-import { AllModelsCoolingError, classifyFailure, RoutedLlm } from "../src/adapters/router.ts";
+import { AllModelsCoolingError, AuthFailedError, classifyFailure, RoutedLlm } from "../src/adapters/router.ts";
+import { withRetry } from "../src/harness/state.ts";
 import { runBrainstorm } from "../src/harness/runner.ts";
 import type { ChatPrompt, LlmClient, LlmEvent, LlmOptions } from "../src/harness/types.ts";
-import { mockDeps } from "./helpers.ts";
+import { mockDeps, ROOT } from "./helpers.ts";
 
 /** sleep で時刻が進むだけの時計。 */
 function fakeClock(): Clock & { t: number; slept: number[] } {
@@ -147,4 +149,63 @@ test("ideas record the model that actually answered, and the failed model is rep
 test("the pi subprocess only receives allow-listed environment variables", () => {
   const env = childEnv({ PATH: "/bin", HOME: "/h", LC_ALL: "C", PI_HOME: "/p", OPENROUTER_API_KEY: "k", HTTPS_PROXY: "http://proxy", GITHUB_TOKEN: "secret", AWS_SECRET_ACCESS_KEY: "s" });
   assert.deepEqual(Object.keys(env).sort(), ["HOME", "HTTPS_PROXY", "LC_ALL", "OPENROUTER_API_KEY", "PATH", "PI_HOME"]);
+});
+
+test("a 401 fails fast: no switch to another model and no retry", async () => {
+  const inner = scripted({ a: ['401: {"message":"Invalid API key"}'] });
+  const router = new RoutedLlm(inner, { fallbacks: ["b"], cooldownMs: COOLDOWN });
+  let attempts = 0;
+  await assert.rejects(
+    withRetry(() => (attempts++, router.complete("a", PROMPT, OPTS)), { retries: 2, baseDelayMs: 0 }),
+    (e) => e instanceof AuthFailedError && /check the API key/.test(e.message),
+  );
+  assert.equal(attempts, 1);
+  assert.deepEqual(inner.calls, ["a"]);
+  assert.deepEqual(router.cooling(), {}, "an auth failure does not cool the model");
+});
+
+test("pi errors drop Node's own warnings; locatePi finds executables on PATH", () => {
+  const stderr = "(node:60) [PERM0002] SecurityWarning: The flag --allow-child-process must be used with extreme caution.\n(Use `node --trace-warnings ...` to show where the warning was created)\n401: invalid key";
+  assert.equal(withoutNodeWarnings(stderr), "401: invalid key");
+  assert.ok(locatePi("sh"));
+  assert.equal(locatePi("definitely-not-installed-xyz"), null);
+  assert.equal(locatePi("/nonexistent/pi"), null);
+});
+
+test("a pi call that runs past the timeout fails as transient, so the router switches models", async () => {
+  process.env.PI_FAKE_SLEEP_MS = JSON.stringify({ slow: 5_000 });
+  try {
+    const pi = new PiCliLlm({ bin: join(ROOT, "tests/fixtures/fake-pi.ts"), timeoutMs: 300 });
+    const err = await pi.complete("slow", PROMPT, OPTS).then(() => null, (e: Error) => e);
+    assert.match(err?.message ?? "", /pi slow timed out after 0s/);
+    assert.equal(classifyFailure(err), "transient");
+    assert.equal(classifyFailure(new Error("pi m exited 1: Response was truncated: the model reached its output token limit.")), "transient");
+  } finally {
+    delete process.env.PI_FAKE_SLEEP_MS;
+  }
+});
+
+test("retries are reported and wait for the cooldown that all-models-cooling names, up to a cap", async () => {
+  const seen: [number, number][] = [];
+  let n = 0;
+  const started = Date.now();
+  const out = await withRetry(
+    async () => {
+      if (n++ === 0) throw new AllModelsCoolingError("all cooling", 120);
+      return "ok";
+    },
+    { retries: 2, baseDelayMs: 1, onRetry: (_e, attempt, delay) => seen.push([attempt, delay]) },
+  );
+  assert.equal(out, "ok");
+  assert.deepEqual(seen, [[1, 120]]);
+  assert.ok(Date.now() - started >= 100, "waited for the cooldown, not just the 1 ms backoff");
+
+  const capped: number[] = [];
+  await withRetry(
+    async (a) => {
+      if (a === 0) throw new AllModelsCoolingError("all cooling", 3_600_000);
+    },
+    { retries: 1, baseDelayMs: 1, maxRetryAfterMs: 5, onRetry: (_e, _a, d) => capped.push(d) },
+  );
+  assert.deepEqual(capped, [5]);
 });

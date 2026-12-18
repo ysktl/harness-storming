@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { Rng } from "../harness/rng.ts";
 import type { ChatPrompt, LlmClient, LlmOptions } from "../harness/types.ts";
 
 /** pi 子プロセスに渡してよい環境変数。ホストにある他サービスの認証情報は渡さない。 */
-const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LANGUAGE|TZ|TMPDIR|LC_\w+|XDG_\w+|PI_\w+|OPENROUTER_API_KEY|NODE_EXTRA_CA_CERTS|SSL_CERT_(FILE|DIR)|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy)$/;
+const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LANGUAGE|TZ|TMPDIR|LC_\w+|XDG_\w+|PI_\w+|OPENROUTER_API_KEY|NODE_EXTRA_CA_CERTS|NODE_USE_ENV_PROXY|SSL_CERT_(FILE|DIR)|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy)$/;
 
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([k, v]) => v !== undefined && ENV_ALLOW.test(k)));
@@ -14,6 +16,33 @@ export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
  * pi の CLI は temperature / max_tokens を受け付けないため、それらはモデル既定になる。
  * 細かく制御したい場合は pi 拡張経由（ctx.modelRegistry.complete）で実行する。
  */
+/** Node が子プロセスの pi に出させる定型の警告（権限モデルの SecurityWarning など）を、エラーメッセージから除く。 */
+export function withoutNodeWarnings(text: string): string {
+  return text
+    .split("\n")
+    .filter((l) => !/^\(node:\d+\) \[\w+\] \w*Warning:|^\(Use `node --trace-warnings/.test(l))
+    .join("\n")
+    .trim();
+}
+
+/**
+ * pi の実行ファイルを探す。見つからなければ null。`/` を含む名前はそのパスだけを見る。
+ * Node の権限モデル（コンテナ内の --permission）で候補を読めないときは確かめようがないので、見つかったものとして扱う
+ * （子プロセスの起動は fs の権限に縛られない）。
+ */
+export function locatePi(bin = process.env.PI_BIN ?? "pi", path = process.env.PATH ?? ""): string | null {
+  const candidates = bin.includes("/") || isAbsolute(bin) ? [bin] : path.split(delimiter).filter(Boolean).map((d) => join(d, bin));
+  for (const c of candidates) {
+    try {
+      accessSync(c, constants.X_OK);
+      return c;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ERR_ACCESS_DENIED") return bin;
+    }
+  }
+  return null;
+}
+
 export class PiCliLlm implements LlmClient {
   private readonly bin: string;
   private readonly timeoutMs: number;
@@ -32,16 +61,23 @@ export class PiCliLlm implements LlmClient {
       "--no-context-files", "--no-prompt-templates", "--no-mcp", "--offline",
     ];
     return new Promise((resolve, reject) => {
-      const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
+      const timeout = AbortSignal.timeout(this.timeoutMs);
+      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
       const child = spawn(this.bin, args, { stdio: ["pipe", "pipe", "pipe"], signal, env: childEnv() });
       let out = "";
       let err = "";
       child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
       child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
-      child.on("error", (e) => reject(new Error(`pi ${model}: ${e.message}`)));
+      child.on("error", (e: NodeJS.ErrnoException) => {
+        // 時間切れは分類できる文言にして、RoutedLlm に別モデルへ切り替えさせる。
+        if (timeout.aborted && !options.signal?.aborted) return reject(new Error(`pi ${model} timed out after ${Math.round(this.timeoutMs / 1000)}s`));
+        // pi が見つからない・実行できないのは設定の誤りなので、再試行も別モデルへの切替もしない。
+        const err = Object.assign(new Error(`pi ${model}: ${e.message}`), { retryable: !(e.code === "ENOENT" || e.code === "EACCES") });
+        reject(err);
+      });
       child.on("close", (code) => {
         if (code === 0 && out.trim()) resolve(out.trim());
-        else reject(new Error(`pi ${model} exited ${code}: ${(err || out).trim().slice(0, 400)}`));
+        else reject(new Error(`pi ${model} exited ${code}: ${withoutNodeWarnings(err || out).slice(0, 400)}`));
       });
       child.stdin.end(prompt.user);
     });

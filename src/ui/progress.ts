@@ -30,3 +30,29 @@ export function progressPrinter(write: (line: string) => void, pretty: boolean, 
     write(`[${step.n}/${TOTAL} ${step.label}] ${text}  (${elapsed(now() - start)})\n`);
   };
 }
+
+/**
+ * 進捗が intervalMs のあいだ途切れたら「応答待ち」を書く。遅いモデルを待つ間も止まっていないと分かるように。
+ * stop() でタイマーを止める（呼ばないとプロセスが終わらない）。
+ */
+export function withHeartbeat(
+  progress: (stage: Stage, msg: string) => void,
+  intervalMs: number,
+  now: () => number = Date.now,
+): { progress: (stage: Stage, msg: string) => void; stop: () => void } {
+  let stage: Stage = "seed";
+  let last = now();
+  let quietSince = last;
+  const wrapped = (s: Stage, msg: string) => {
+    stage = s;
+    last = quietSince = now();
+    progress(s, msg);
+  };
+  const timer = setInterval(() => {
+    if (now() - last < intervalMs) return;
+    last = now();
+    progress(stage, `still waiting for the model (${Math.round((last - quietSince) / 1000)}s since the last update)`);
+  }, Math.min(intervalMs, 5000));
+  timer.unref();
+  return { progress: wrapped, stop: () => clearInterval(timer) };
+}

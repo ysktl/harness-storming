@@ -1,18 +1,14 @@
 /**
- * エージェント向けユースケース。入力検証はここ（境界）でだけ行い、コアの runBrainstorm / HistoryStore を呼ぶ。
- * 読み取り系（searchIdeas / getIdea）は副作用を持たない。
+ * エージェント向けユースケース。入力検証は request.ts（境界）でだけ行い、コアの runBrainstorm / HistoryStore を呼ぶ。
+ * 読み取り系（searchIdeas / getIdea）は副作用を持たない。量産（loop）は loop.ts。
  */
-import { randomUUID } from "node:crypto";
-import type { CallBudget } from "../adapters/ratelimit.ts";
-import { runLoop } from "../harness/loop.ts";
-import { type RunDeps, RunFailedError, type RunResult, runBrainstorm } from "../harness/runner.ts";
+import { type RunDeps, RunFailedError, runBrainstorm } from "../harness/runner.ts";
 import type { IdeaRecord, IdeaStatus, RunRecord, Seed } from "../harness/types.ts";
 import type { HistoryStore } from "../storage/history.ts";
 import { type Actor, authorize, checkRunQuota } from "./authz.ts";
 import {
   AgentError,
   type AgentIdeaDetail,
-  type AgentLoopResult,
   type AgentReviewResult,
   type AgentRunResult,
   type AgentSearchResult,
@@ -22,76 +18,7 @@ import {
   toAgentSummary,
   toWarnings,
 } from "./contract.ts";
-
-// ---- 入力検証 --------------------------------------------------------------
-
-type Params = Record<string, unknown>;
-
-/** 名前は知っているが、この版では扱えない条件。黙って無視せずエラーにする。 */
-const UNSUPPORTED: Record<string, string> = {
-  goals: "goals is not supported yet; express the goal in theme",
-  idea_count: "idea_count is not supported; the number of ideas per model is fixed by config/harness.yaml",
-  avoid: "avoid is not supported yet; the harness already repels ideas similar to past ones",
-  prefer: "prefer is not supported yet; put soft preferences in theme",
-  temperature: "temperature is fixed by config/harness.yaml (diversity comes from seeds and facets)",
-  model: "models are fixed by config/harness.yaml",
-};
-
-function asParams(raw: unknown, allowed: readonly string[]): Params {
-  if (raw === undefined || raw === null) return {};
-  if (typeof raw !== "object" || Array.isArray(raw)) throw new AgentError("invalid_input", "parameters must be an object");
-  const p = raw as Params;
-  for (const key of Object.keys(p)) {
-    if (allowed.includes(key)) continue;
-    if (key in UNSUPPORTED) throw new AgentError("unsupported_option", UNSUPPORTED[key]!, { field: key });
-    throw new AgentError("invalid_input", `unknown parameter: ${key} (allowed: ${allowed.join(", ")})`, { field: key });
-  }
-  return p;
-}
-
-function optString(p: Params, key: string, max: number): string | undefined {
-  const v = p[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== "string" || v.trim() === "") throw new AgentError("invalid_input", `${key} must be a non-empty string (omit it instead)`, { field: key });
-  if (v.length > max) throw new AgentError("invalid_input", `${key} must be at most ${max} characters`, { field: key });
-  return v.trim();
-}
-
-function reqString(p: Params, key: string, max: number): string {
-  const v = optString(p, key, max);
-  if (v === undefined) throw new AgentError("invalid_input", `${key} is required`, { field: key });
-  return v;
-}
-
-function optStringList(p: Params, key: string, maxItems: number, maxLen: number): string[] | undefined {
-  const v = p[key];
-  if (v === undefined || v === null) return undefined;
-  if (!Array.isArray(v)) throw new AgentError("invalid_input", `${key} must be an array of strings`, { field: key });
-  if (v.length > maxItems) throw new AgentError("invalid_input", `${key} accepts at most ${maxItems} items`, { field: key });
-  return v.map((x, i) => {
-    if (typeof x !== "string" || x.trim() === "") throw new AgentError("invalid_input", `${key}[${i}] must be a non-empty string`, { field: key });
-    if (x.length > maxLen) throw new AgentError("invalid_input", `${key}[${i}] must be at most ${maxLen} characters`, { field: key });
-    return x.trim();
-  });
-}
-
-function optNumber(p: Params, key: string, min: number, max: number, integer = false): number | undefined {
-  const v = p[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max || (integer && !Number.isInteger(v))) {
-    throw new AgentError("invalid_input", `${key} must be ${integer ? "an integer" : "a number"} in [${min}, ${max}]`, { field: key });
-  }
-  return v;
-}
-
-function optBoolean(p: Params, key: string): boolean | undefined {
-  const v = p[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== "boolean") throw new AgentError("invalid_input", `${key} must be a boolean`, { field: key });
-  return v;
-}
-
-const RUN_ID = /^[A-Za-z0-9._-]{1,64}$/;
+import { asParams, feedPolicy, optNumber, optString, optStringList, parseRequestBasics, reqString, RUN_ID } from "./request.ts";
 
 // ---- 短縮 ID ---------------------------------------------------------------
 
@@ -136,13 +63,7 @@ export function parseBrainstormRequest(raw: unknown): BrainstormRequest {
   const p = asParams(raw, BRAINSTORM_PARAMS);
   const runId = optString(p, "run_id", 64);
   if (runId !== undefined && !RUN_ID.test(runId)) throw new AgentError("invalid_input", "run_id may contain only letters, digits, '.', '_' and '-' (max 64)", { field: "run_id" });
-  return {
-    theme: optString(p, "theme", 200) ?? null,
-    constraints: optStringList(p, "constraints", 10, 200) ?? [],
-    audience: optString(p, "audience", 200) ?? null,
-    ...(runId !== undefined ? { runId } : {}),
-    offline: optBoolean(p, "offline") ?? false,
-  };
+  return { ...parseRequestBasics(p), ...(runId !== undefined ? { runId } : {}) };
 }
 
 function sameRequest(run: RunRecord, req: BrainstormRequest): boolean {
@@ -173,11 +94,10 @@ export async function brainstorm(raw: unknown, deps: RunDeps, actor: Actor, extr
     }
   }
   checkRunQuota(actor, deps.store.loadRuns(), (deps.now ?? (() => new Date()))());
-  const { fetchFeed, ...rest } = deps;
   try {
     const result = await runBrainstorm(
       { theme: req.theme, constraints: req.constraints, audience: req.audience, ...(req.runId ? { runId: req.runId } : {}), ...extra, actor: actor.id },
-      req.offline || !fetchFeed ? rest : { ...rest, fetchFeed },
+      feedPolicy(deps, req.offline),
     );
     return toAgentRunResult(result.record, false);
   } catch (e) {
@@ -293,126 +213,4 @@ export function reviewIdea(raw: unknown, store: HistoryStore, actor: Actor): Age
     status: verdict === "accept" ? "accepted" : "rejected",
     reason: reason ?? null,
   };
-}
-
-// ---- loop（量産） -----------------------------------------------------------
-
-export const LOOP_PARAMS = ["theme", "constraints", "audience", "offline", "runs", "duration_ms", "concurrency"] as const;
-
-export type LoopRequest = {
-  theme: string | null;
-  constraints: string[];
-  audience: string | null;
-  offline: boolean;
-  runs: number | null;
-  durationMs: number | null;
-  concurrency: number;
-};
-
-const DEFAULT_LOOP_RUNS = 10;
-
-export function parseLoopRequest(raw: unknown, defaultConcurrency: number): LoopRequest {
-  const p = asParams(raw, LOOP_PARAMS);
-  const runs = optNumber(p, "runs", 1, 10_000, true) ?? null;
-  const durationMs = optNumber(p, "duration_ms", 1000, 7 * 24 * 3_600_000, true) ?? null;
-  return {
-    theme: optString(p, "theme", 200) ?? null,
-    constraints: optStringList(p, "constraints", 10, 200) ?? [],
-    audience: optString(p, "audience", 200) ?? null,
-    offline: optBoolean(p, "offline") ?? false,
-    // 止める条件が何も無ければ既定の run 数で止める（予算も効く）。
-    runs: runs ?? (durationMs === null ? DEFAULT_LOOP_RUNS : null),
-    durationMs,
-    concurrency: optNumber(p, "concurrency", 1, 32, true) ?? defaultConcurrency,
-  };
-}
-
-export type LoopExtras = {
-  /** deps.llm が数えている予算。尽きたら新しい run を始めない。 */
-  budget: CallBudget;
-  /** 中断ではなく「新しい run を始めない」合図（1 回目の Ctrl-C）。 */
-  stopSignal?: AbortSignal;
-  onRunDone?: (summary: { n: number; run_id: string; ok: boolean; generated: number; selected: number; message?: string }) => void;
-};
-
-/** run を並行に回し続け、停止条件のどれかに当たったら集計を返す。loop 権限が必要。 */
-export async function brainstormLoop(raw: unknown, deps: RunDeps, actor: Actor, extras: LoopExtras): Promise<AgentLoopResult> {
-  authorize(actor, "loop");
-  const req = parseLoopRequest(raw, deps.config.harness.loop.concurrency);
-  const now = deps.now ?? (() => new Date());
-  const loopId = randomUUID().slice(0, 8);
-  const runIdOf = (n: number) => `${loopId}-${String(n + 1).padStart(3, "0")}`;
-  const { fetchFeed, ...rest } = deps;
-  const runDeps: RunDeps = { ...(req.offline || !fetchFeed ? rest : { ...rest, fetchFeed }), sharedIndex: [] };
-  const records: RunRecord[] = [];
-  let ok = 0;
-  let failed = 0;
-
-  const outcome = await runLoop(
-    {
-      runs: req.runs,
-      durationMs: req.durationMs,
-      concurrency: req.concurrency,
-      maxConsecutiveFailures: deps.config.harness.loop.max_consecutive_failures,
-    },
-    {
-      runOne: async (n): Promise<RunResult> => {
-        const runId = runIdOf(n);
-        try {
-          const res = await runBrainstorm({ runId, theme: req.theme, constraints: req.constraints, audience: req.audience, actor: actor.id }, runDeps);
-          records.push(res.record);
-          ok++;
-          extras.onRunDone?.({ n, run_id: runId, ok: true, generated: res.record.ideas.length, selected: selectedCount(res.record) });
-          return res;
-        } catch (e) {
-          if (e instanceof RunFailedError) records.push(e.record);
-          failed++;
-          extras.onRunDone?.({ n, run_id: runId, ok: false, generated: 0, selected: 0, message: e instanceof Error ? e.message : String(e) });
-          throw e;
-        }
-      },
-      beforeRun: () => {
-        if (extras.budget.exhausted) return "budget";
-        try {
-          checkRunQuota(actor, deps.store.loadRuns(), now());
-        } catch (e) {
-          if (e instanceof AgentError && e.code === "quota_exceeded") return "quota";
-          throw e;
-        }
-        return null;
-      },
-      exhausted: () => extras.budget.exhausted,
-      ...(extras.stopSignal ? { stopSignal: extras.stopSignal } : {}),
-      ...(deps.signal ? { signal: deps.signal } : {}),
-    },
-  );
-
-  const ideas = records.flatMap((r) => r.ideas);
-  const errors = records.flatMap((r) => r.errors);
-  const generated = ideas.length;
-  return {
-    schema: SCHEMAS.loop,
-    loop_id: loopId,
-    stopped_by: outcome.stoppedBy,
-    elapsed_ms: outcome.elapsedMs,
-    runs: { ok, failed, run_ids: records.map((r) => r.run_id) },
-    ideas: {
-      generated,
-      passed_gate: ideas.filter((i) => i.reject_reason !== "similarity").length,
-      selected: ideas.filter((i) => i.reject_reason === null).length,
-      per_minute: outcome.elapsedMs > 0 ? Math.round((generated / (outcome.elapsedMs / 60_000)) * 10) / 10 : 0,
-    },
-    model_calls: extras.budget.used,
-    model_failures: errors.filter((e) => e.model !== undefined).length,
-    warnings: toWarnings(errors).slice(0, 20),
-    next_steps: [
-      "triage で選出案（pending）を仕分ける",
-      "report で HTML にまとめて見比べる",
-      "同じ条件でもう一度 loop を回すと、今回の案も反発の対象になる",
-    ],
-  };
-}
-
-function selectedCount(record: RunRecord): number {
-  return record.ideas.filter((i) => i.reject_reason === null).length;
 }

@@ -14,8 +14,9 @@ temperature を上げてランダムにするのではなく、次の 4 層で�
 ## 必要なもの
 
 - Node.js 24 以上（`.ts` を直接実行します）
-- `pi` CLI と、使うモデルのプロバイダ認証（既定設定は OpenRouter の無料モデル）
-  - 確認: `pi auth check --provider openrouter`
+- [ollama](https://ollama.com) と、生成に使うモデル（既定設定は `qwen3:8b`。VRAM 8GB 程度で動きます）
+  - 用意: `ollama pull qwen3:8b`。確認: `ollama list`
+- クラウドのモデル（`openrouter/...` など）を使う場合だけ、`pi` CLI とそのプロバイダ認証（確認: `pi auth check --provider openrouter`）
 
 ## セットアップ
 
@@ -76,7 +77,7 @@ run 9de84901  2026-12-18 18:29   テーマ: なし
   node src/cli.ts report --run-id 9de84901    # HTML で見る
 ```
 
-スコアは採点モデルによる推定値です。無料モデルでは 1 回の実行に数分かかります。進行状況は標準エラーに表示され、端末では `[3/5 生成] … (1:42)` のように段階の番号と経過時間が出ます。
+スコアは採点モデルによる推定値です。ローカルの qwen3:8b（RTX 4070 Ti 相当）で 1 回の実行は約 1 分、クラウドの無料モデルでは数分かかります。進行状況は標準エラーに表示され、端末では `[3/5 生成] … (1:42)` のように段階の番号と経過時間が出ます。
 
 ### 案の ID
 
@@ -146,6 +147,7 @@ node src/cli.ts loop --runs 20 --theme "地域交通" --mock --offline
 | 2 | 入力の誤り、またはこの版で扱えない条件 | `invalid_input`, `unsupported_option` |
 | 3 | 存在しない ID、または別条件での `run_id` の再利用 | `not_found`, `run_id_conflict` |
 | 4 | `config/rbac.yaml` で許可されていない、または 1 時間あたりの run 数の上限に達した | `forbidden`, `quota_exceeded` |
+| 5 | データディレクトリに書けない、または pi が無い。モデルを呼ぶ前に確かめる | `environment` |
 
 出力のスコアは採点モデルによる推定値で、測定値ではありません。
 
@@ -178,7 +180,7 @@ pi の中で次のコマンドが使えます。
 
 このプロジェクトを pi で信頼済みにすると、`.pi/extensions/` から自動で読み込まれます。
 
-pi 拡張から実行すると `temperature` と `max_tokens` が設定どおりに効きます。CLI はモデル既定値になるため、出力上限の小さいモデルは拡張から使ってください。
+`ollama/` のモデルは CLI からも pi 拡張からも ollama を直接呼ぶので、`temperature` と `max_tokens` が設定どおりに効きます。pi 経由のモデルは、CLI ではモデル既定値になります（拡張からなら効きます）。
 
 ## 設定
 
@@ -195,18 +197,19 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 
 | 項目 | 既定 | 意味 |
 |---|---|---|
-| `generator_models` | 無料モデル 2 つ | 生成に使う pi のモデル ID（`provider/model`）。複数指定で異種モデル生成 |
+| `generator_models` | `ollama/qwen3:8b` | 生成に使うモデル ID（`provider/model`）。`ollama/<名前>` はローカルの ollama、それ以外は pi 経由。複数指定で異種モデル生成 |
 | `temperature` | 0.9 | 1.2 を超える値は拒否されます。多様性はシードと軸で稼ぎます |
 | `similarity_threshold` | 0.82 | 過去案との類似度がこれ以上なら捨てる |
 | `min_candidates` | 6 | 残った案がこれ未満なら、既出案を避けるよう追加で発散させる |
 | `selection.top_k` / `wildcards` | 3 / 1 | 残す案の数 |
-| `embedding.provider` | `hash` | `hash`（ローカル、API 不要）または `openrouter`（意味的な類似を検出、クレジットが必要） |
+| `embedding.provider` | `hash` | `hash`（ローカル、API 不要）、`ollama`（意味的な類似を検出。`embedding.model` を pull しておく。例 `ollama pull bge-m3`）、`openrouter`（クレジットが必要） |
+| `ollama.base_url` / `num_ctx` / `think` | `http://127.0.0.1:11434` / `8192` / `false` | ollama の接続先（環境変数 `OLLAMA_BASE_URL` が優先）、文脈長、思考の有無。qwen3 は思考を切ると数倍速い |
 
-| `routing.fallback_models` | 無料モデル 2 つ | モデルが失敗したときや冷却中に、順に試すモデル |
-| `rate_limits.providers` | `openrouter`: 毎分 20 回・同時 4 | provider ごとの外向き呼び出しの上限 |
-| `loop.concurrency` / `max_calls` | `2` / `300` | `loop` の既定値 |
+| `routing.fallback_models` | なし | モデルが失敗したときや冷却中に、順に試すモデル。クラウドへ逃がすなら pi のモデル ID を書く |
+| `rate_limits.providers` | `ollama`: 同時 1、`openrouter`: 毎分 20 回・同時 4 | provider ごとの呼び出しの上限 |
+| `loop.concurrency` / `max_calls` | `1` / `300` | `loop` の既定値 |
 
-モデル ID は `pi --list-models <検索語>` で確認できます。
+ollama のモデル名は `ollama list`、pi のモデル ID は `pi --list-models <検索語>` で確認できます。
 
 ## セキュリティと権限
 
@@ -228,7 +231,7 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 
 モデルが呼ぶ pi のツールは、常に principal `agent`（既定では役割 `operator`、1 時間に 10 run まで）として動きます。CLI と pi のスラッシュコマンドは `$BRAINSTORM_PRINCIPAL`、なければ OS のユーザ名として動きます。一覧に無い名前は `default` の役割になり、ローカル利用向けに `admin` にしてあります。run と採否には principal が `actor` として記録されます。principal は起動した側が名乗るもので、認証はしません。共有のマシンでは `default` を `viewer` にし、起動設定で `BRAINSTORM_PRINCIPAL` を固定してください。
 
-**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。コンテナの中では Node の権限モデルで、読めるのをアプリのディレクトリに、書けるのを `data/` に絞ります。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
+**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで（`BRAINSTORM_DATA` で別のディレクトリにできます）、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。アプリのコンテナは外に出られない内部ネットワークにだけいて、外向き通信は `egress-proxy` を通ります。通すのは `EGRESS_ALLOW`（既定は `openrouter.ai`）と `config/seeds.yaml` の RSS のホストだけで、判断はすべてログに残ります。コンテナの中では Node の権限モデルで、読めるのをアプリと pi のパッケージに、書けるのを `data/` と一時的なホームに絞ります。pi も同じ制限を引き継ぎます。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
 
 ```bash
 mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
@@ -237,7 +240,18 @@ docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 docker compose run --rm brainstorm-offline        # ネットワーク無しでモック実行
 ```
 
-イメージは npm から pi を入れ、pi が `OPENROUTER_API_KEY` を読むことを前提にしています。モックだけで使うなら `--build-arg INSTALL_PI=0` でビルドします。
+rootless podman では `compose.podman.yaml` も重ねます。rootless podman はコンテナの uid をホストの別の uid に写すので、これが無いとコンテナから `data/` に書けません。上書きファイルは、ホストの利用者の uid をそのままコンテナに写します（root にはなりません）。
+
+```bash
+podman-compose -f compose.yaml -f compose.podman.yaml build brainstorm
+podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
+```
+
+以前の版で pod が作られている場合は、最初に一度 `podman-compose down` を実行してください。
+
+冷却状態は `data/model_health.json` に保存されるので、402 を返したモデルは後のプロセスでも避けます。`facet_stats.json` の更新はロックするので、複数の `loop` プロセスで同じ履歴を使えます。
+
+イメージは npm から pi を入れます。pi は `OPENROUTER_API_KEY` を読み、プロキシを通って外に出ます（ダミーの鍵で、`egress-proxy` 経由で OpenRouter が 401 を返すことを確かめました）。モックだけで使うなら `--build-arg INSTALL_PI=0` でビルドし、pi 入りのイメージを上書きしないよう別のタグ（例 `harness-storming:ci`）を付けます。
 
 ## 保存されるデータ
 
@@ -264,15 +278,23 @@ docker compose run --rm brainstorm-offline        # ネットワーク無しで�
 |---|---|
 | `402 … requires more credits` | モデルのクレジット不足。`routing.fallback_models` へ自動で切り替わる。そのモデルを使わないようにするには、`generator_models` を `:free` のモデルに変えるか、クレジットを追加する |
 | `429 … rate-limited upstream` | 無料モデルの混雑。そのモデルを冷却し、次の代替モデルへ切り替わる。すべて冷却中なら待って再試行する |
+| `error (environment): cannot write …/data/history.jsonl` | コンテナのユーザがデータディレクトリに書けない。rootless podman なら `-f compose.podman.yaml` を加える |
+| `error (environment): cannot reach ollama` | ollama が動いていない。`ollama serve` で起動するか、`OLLAMA_BASE_URL` で接続先を指す |
+| `error (environment): ollama does not have …` | モデルが pull されていない。表示された `ollama pull …` を実行する |
+| `error (environment): pi was not found` | 設定に pi 経由のモデルがあるのに pi が無い（コンテナなら pi の入っていないイメージ。`docker compose build brainstorm` で作り直す） |
+| `authentication failed … check the API key` | `secrets/openrouter_api_key` の鍵が誤っている。再試行もモデルの切替もせずに止まる |
 | `error (forbidden)` / `error (quota_exceeded)` | principal に権限が無いか、1 時間あたりの run 数を使い切った。`config/rbac.yaml` を確認する |
-| `Response was truncated` | モデルの出力上限。`ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
+| `Response was truncated` | モデルの出力上限。次の代替モデルへ切り替わる。起きないようにするには `ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
+| `timed out after 180s` / `still waiting for the model` | 無料モデルは `ideas_per_model` 件を書くのに数分かかることがある。時間切れのモデルは冷却して次の代替モデルへ切り替わり、再試行のたびに表示する。速くするには `ideas_per_model` を減らす。待てるなら `llm_timeout_ms` を上げる |
 | `seed source … unavailable` | RSS 取得に失敗。静的シードで自動的に代替される |
-| `all generator models failed` | すべてのモデルが失敗。ログは `history.jsonl` に残る。`pi auth check` で認証を確認する |
+| `all generator models failed` | すべてのモデルが失敗。ログは `history.jsonl` に残る。ollama なら `ollama ps` で GPU に載っているか、pi 経由なら `pi auth check` で認証を確認する |
 
 ## 開発
 
 ```bash
-npm test            # 単体・パイプラインテスト（モック、ネットワーク不要）
+npm test            # 単体・パイプライン・擬似実機テスト（モック LLM・偽 pi・偽 OpenRouter。ネットワーク不要）
+scripts/ci-container-check.sh   # docker compose でサンドボックスと egress を確かめる（COMPOSE=podman-compose でも可）
+node scripts/bench.ts 200 4      # モックでの量産の性能計測（ネットワーク不要）
 npm run typecheck   # 型検査
 ```
 

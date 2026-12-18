@@ -8,7 +8,8 @@ import { CallBudget } from "../src/adapters/ratelimit.ts";
 import { actorFor, AGENT_PRINCIPAL, humanPrincipal } from "../src/agent/authz.ts";
 import { AgentError } from "../src/agent/contract.ts";
 import { findTool, runTool } from "../src/agent/tools.ts";
-import { brainstorm, brainstormLoop, getIdea, reviewIdea } from "../src/agent/usecases.ts";
+import { brainstormLoop } from "../src/agent/loop.ts";
+import { brainstorm, getIdea, reviewIdea } from "../src/agent/usecases.ts";
 import { parseRbac } from "../src/harness/config.ts";
 import { ADMIN, mockDeps, ROOT } from "./helpers.ts";
 

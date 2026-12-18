@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { AgentError } from "../src/agent/contract.ts";
 import { brainstorm, getIdea, resolveIdeaRef, reviewIdea } from "../src/agent/usecases.ts";
 import { formatDetail, formatRun, formatSearch, makePaint, makeShortener, type FormatOptions } from "../src/ui/format.ts";
-import { progressPrinter } from "../src/ui/progress.ts";
+import { progressPrinter, withHeartbeat } from "../src/ui/progress.ts";
 import { buildReport } from "../src/ui/report.ts";
 import { type Decision, terminalDecider, triage } from "../src/ui/triage.ts";
 import { searchIdeas } from "../src/agent/usecases.ts";
@@ -113,6 +113,19 @@ test("progress shows step numbers and elapsed time only in pretty mode", () => {
   pretty("gate", "model 15 ideas, 13 passed");
   progressPrinter((l) => lines.push(l), false)("gate", "model 15 ideas, 13 passed");
   assert.deepEqual(lines, ["[3/5 生成] model 15 ideas, 13 passed  (1:42)\n", "[gate] model 15 ideas, 13 passed\n"]);
+});
+
+test("a heartbeat line appears when progress goes quiet, and stops with stop()", async () => {
+  const lines: string[] = [];
+  const beat = withHeartbeat((stage, msg) => lines.push(`${stage}: ${msg}`), 30);
+  beat.progress("generate", "waiting for 2 models");
+  await new Promise((r) => setTimeout(r, 120));
+  beat.stop();
+  const count = lines.length;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(lines[0], "generate: waiting for 2 models");
+  assert.ok(lines.slice(1).length >= 1 && lines.slice(1).every((l) => l.startsWith("generate: still waiting for the model")), lines.join("\n"));
+  assert.equal(lines.length, count, "no more lines after stop()");
 });
 
 test("CLI brief, triage from stdin and report work end to end", () => {

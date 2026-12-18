@@ -32,7 +32,15 @@ export class RunState {
   }
 }
 
-export type RetryOptions = { retries: number; baseDelayMs?: number; signal?: AbortSignal };
+export type RetryOptions = {
+  retries: number;
+  baseDelayMs?: number;
+  /** エラーが retryAfterMs（全モデル冷却中など）を持つとき、この長さまでは待ってから呼び直す。 */
+  maxRetryAfterMs?: number;
+  signal?: AbortSignal;
+  /** 呼び直す前に呼ぶ。attempt は次が何回目か（1 始まり）。 */
+  onRetry?: (error: unknown, attempt: number, delayMs: number) => void;
+};
 
 /** 指数バックオフ付きリトライ。最後の失敗をそのまま投げる。`retryable: false` を持つエラー（予算切れなど）は再試行しない。 */
 export async function withRetry<T>(fn: (attempt: number) => Promise<T>, opts: RetryOptions): Promise<T> {
@@ -45,8 +53,25 @@ export async function withRetry<T>(fn: (attempt: number) => Promise<T>, opts: Re
     } catch (e) {
       lastError = e;
       if ((e as { retryable?: unknown } | null)?.retryable === false) break;
-      if (attempt < opts.retries) await new Promise((r) => setTimeout(r, base * 2 ** attempt));
+      if (attempt < opts.retries) {
+        const after = (e as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+        const delay = Math.max(base * 2 ** attempt, typeof after === "number" ? Math.min(after, opts.maxRetryAfterMs ?? 60_000) : 0);
+        opts.onRetry?.(e, attempt + 1, delay);
+        await sleep(delay, opts.signal);
+      }
     }
   }
   throw lastError;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(done, ms);
+    function done() {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
 }

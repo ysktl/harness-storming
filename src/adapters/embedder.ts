@@ -1,4 +1,5 @@
-import type { Embedder } from "../harness/types.ts";
+import type { Embedder, EmbeddingProvider } from "../harness/types.ts";
+import { OllamaEmbedder } from "./ollama.ts";
 
 function fnv1a(s: string): number {
   let h = 0x811c9dc5;
@@ -79,7 +80,17 @@ export class OpenRouterEmbedder implements Embedder {
   }
 }
 
-/** 設定から埋め込み器を作る。openrouter のキーは呼び出し側が解決方法を渡す。 */
-export function createEmbedder(cfg: { provider: "hash" | "openrouter"; model: string; dims: number }, openRouterKey: () => Promise<string>): Embedder {
-  return cfg.provider === "hash" ? new HashEmbedder(cfg.dims) : new OpenRouterEmbedder(cfg.model, openRouterKey);
+/** 設定から埋め込み器を作る。openrouter のキーと ollama の接続先は呼び出し側が渡す。 */
+export function createEmbedder(
+  cfg: { provider: EmbeddingProvider; model: string; dims: number },
+  deps: { openRouterKey: () => Promise<string>; ollamaBaseUrl: string },
+): Embedder {
+  switch (cfg.provider) {
+    case "hash":
+      return new HashEmbedder(cfg.dims);
+    case "openrouter":
+      return new OpenRouterEmbedder(cfg.model, deps.openRouterKey);
+    case "ollama":
+      return new OllamaEmbedder(cfg.model, deps.ollamaBaseUrl);
+  }
 }

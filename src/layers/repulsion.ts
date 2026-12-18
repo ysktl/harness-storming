@@ -18,10 +18,46 @@ export function cosine(a: readonly number[], b: readonly number[]): number {
   return na === 0 || nb === 0 ? 0 : dot / Math.sqrt(na * nb);
 }
 
+/**
+ * 単位ベクトル同士のコサイン類似度（= 内積）。埋め込み器は L2 正規化したベクトルを返す約束なので、
+ * 履歴全体との比較ではノルムの計算を省く。零ベクトルは 0 になり cosine と同じ。
+ */
+export function unitSimilarity(a: readonly number[], b: readonly number[]): number {
+  let dot = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) dot += a[i]! * b[i]!;
+  return dot;
+}
+
 export function maxSimilarity(vec: readonly number[], index: readonly (readonly number[])[]): number {
   let best = 0;
-  for (const v of index) best = Math.max(best, cosine(vec, v));
+  for (const v of index) {
+    const s = unitSimilarity(vec, v);
+    if (s > best) best = s;
+  }
   return best;
+}
+
+/**
+ * 並行して走る run が類似度ゲートを通した案のうち、まだ履歴ファイルに書かれていないもの。
+ * run は保存し終えたら release する（以後は履歴ファイルから読まれるので、二重に比べない）。
+ */
+export class InFlightIndex {
+  private readonly byRun = new Map<string, number[][]>();
+
+  add(runId: string, vector: number[]): void {
+    let list = this.byRun.get(runId);
+    if (!list) this.byRun.set(runId, (list = []));
+    list.push(vector);
+  }
+
+  release(runId: string): void {
+    this.byRun.delete(runId);
+  }
+
+  vectors(): number[][] {
+    return [...this.byRun.values()].flat();
+  }
 }
 
 export type GateResult<T> = { item: T; vector: number[]; maxSimilarity: number; passed: boolean };
@@ -49,27 +85,53 @@ export type ClusterInput = { idea_id: string; vector: number[]; title: string; t
 
 /**
  * 貪欲リーダー法クラスタリング。各点を最も近いリーダーに入れ、threshold 未満なら新リーダーにする。
- * min_size 以上のクラスタをサイズ降順で返す（飽和クラスタ = ネガティブ・リスト）。
+ * リーダーは一度決まると動かないので、点を後から足しても、最初から全点を入れたときと同じ結果になる。
+ * loop では run のたびに新しい案だけを足す（履歴全体の再計算をしない）。
  */
-export function saturatedClusters(points: readonly ClusterInput[], threshold: number, minSize: number): Cluster[] {
-  const groups: { leader: ClusterInput; members: ClusterInput[] }[] = [];
-  for (const p of points) {
-    let best: (typeof groups)[number] | undefined;
-    let bestSim = -1;
-    for (const g of groups) {
-      const s = cosine(p.vector, g.leader.vector);
-      if (s > bestSim) {
-        bestSim = s;
-        best = g;
-      }
-    }
-    if (best && bestSim >= threshold) best.members.push(p);
-    else groups.push({ leader: p, members: [p] });
+export class LeaderClusters {
+  private readonly threshold: number;
+  private readonly groups: { leader: ClusterInput; members: ClusterInput[] }[] = [];
+  private readonly seen = new Set<string>();
+
+  constructor(threshold: number) {
+    this.threshold = threshold;
   }
-  return groups
-    .filter((g) => g.members.length >= minSize)
-    .sort((a, b) => b.members.length - a.members.length || a.leader.idea_id.localeCompare(b.leader.idea_id))
-    .map((g) => ({ label: clusterLabel(g.leader, g.members), size: g.members.length, idea_ids: g.members.map((m) => m.idea_id) }));
+
+  /** まだ入れていない点だけを順に入れる。 */
+  add(points: Iterable<ClusterInput>): this {
+    for (const p of points) {
+      if (this.seen.has(p.idea_id)) continue;
+      this.seen.add(p.idea_id);
+      let best: (typeof this.groups)[number] | undefined;
+      let bestSim = -1;
+      for (const g of this.groups) {
+        const s = unitSimilarity(p.vector, g.leader.vector);
+        if (s > bestSim) {
+          bestSim = s;
+          best = g;
+        }
+      }
+      if (best && bestSim >= this.threshold) best.members.push(p);
+      else this.groups.push({ leader: p, members: [p] });
+    }
+    return this;
+  }
+
+  has(ideaId: string): boolean {
+    return this.seen.has(ideaId);
+  }
+
+  /** min_size 以上のクラスタをサイズ降順で返す（飽和クラスタ = ネガティブ・リスト）。 */
+  saturated(minSize: number): Cluster[] {
+    return this.groups
+      .filter((g) => g.members.length >= minSize)
+      .sort((a, b) => b.members.length - a.members.length || a.leader.idea_id.localeCompare(b.leader.idea_id))
+      .map((g) => ({ label: clusterLabel(g.leader, g.members), size: g.members.length, idea_ids: g.members.map((m) => m.idea_id) }));
+  }
+}
+
+export function saturatedClusters(points: readonly ClusterInput[], threshold: number, minSize: number): Cluster[] {
+  return new LeaderClusters(threshold).add(points).saturated(minSize);
 }
 
 function clusterLabel(leader: ClusterInput, members: readonly ClusterInput[]): string {

@@ -6,19 +6,21 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmbedder } from "./adapters/embedder.ts";
-import { MockLlm, PiCliLlm } from "./adapters/llm.ts";
-import { buildLlmStack } from "./adapters/router.ts";
+import { locatePi, MockLlm, PiCliLlm } from "./adapters/llm.ts";
+import { configuredModels, isOllamaModel, OllamaLlm, ollamaBaseUrl, ollamaName, ollamaProblem, ProviderSwitchLlm } from "./adapters/ollama.ts";
+import { buildLlmStack, withLimits } from "./adapters/router.ts";
 import { actorFor, authorize, humanPrincipal } from "./agent/authz.ts";
 import { loadConfig } from "./harness/config.ts";
 import { parse as parseYaml } from "yaml";
 import { AgentError, type AgentErrorResult, toErrorResult } from "./agent/contract.ts";
-import { brainstorm, brainstormLoop, getIdea, reviewIdea, searchIdeas } from "./agent/usecases.ts";
+import { brainstormLoop } from "./agent/loop.ts";
+import { brainstorm, getIdea, reviewIdea, searchIdeas } from "./agent/usecases.ts";
 import { refreshClusters, type RunDeps } from "./harness/runner.ts";
 import type { Seed } from "./harness/types.ts";
 import { httpFeedFetcher } from "./layers/seed_sampler.ts";
 import { HistoryStore } from "./storage/history.ts";
 import { colorEnabled, type FormatOptions, formatDetail, formatLoop, formatReview, formatRun, formatSearch, makePaint, makeShortener } from "./ui/format.ts";
-import { progressPrinter } from "./ui/progress.ts";
+import { progressPrinter, withHeartbeat } from "./ui/progress.ts";
 import { buildReport } from "./ui/report.ts";
 import { formatTriageSummary, terminalDecider, triage } from "./ui/triage.ts";
 
@@ -61,6 +63,7 @@ Common options:
 Exit codes:
   0 success   1 run failed or aborted   2 invalid input or unsupported option   3 not found or run_id conflict
   4 forbidden by config/rbac.yaml or run quota exceeded
+  5 environment: the data directory is not writable, or pi is missing (checked before any model call)
   With --json, failures print {"schema":"brainstorm.error.v1","error":{"code",...}} to stdout.`;
 
 const { values, positionals } = parseArgs({
@@ -105,9 +108,10 @@ const config = loadConfig(root);
 if (values.data) config.harness.data_dir = resolve(values.data);
 const store = new HistoryStore(config.harness.data_dir);
 const actor = actorFor(config.rbac, humanPrincipal());
-const embedder = createEmbedder(config.harness.embedding, async () =>
-  execFileSync(process.env.PI_BIN ?? "pi", ["auth", "print-api-key", "--provider", "openrouter"], { encoding: "utf8" }).trim(),
-);
+const embedder = createEmbedder(config.harness.embedding, {
+  openRouterKey: async () => execFileSync(process.env.PI_BIN ?? "pi", ["auth", "print-api-key", "--provider", "openrouter"], { encoding: "utf8" }).trim(),
+  ollamaBaseUrl: ollamaBaseUrl(config.harness.ollama),
+});
 
 const EXIT_CODES: Record<AgentErrorResult["error"]["code"], number> = {
   run_failed: 1,
@@ -118,7 +122,40 @@ const EXIT_CODES: Record<AgentErrorResult["error"]["code"], number> = {
   run_id_conflict: 3,
   forbidden: 4,
   quota_exceeded: 4,
+  environment: 5,
 };
+
+/** 書き込みを伴うコマンドの事前確認: 保存先に書けること。 */
+function checkWritable(): void {
+  const path = store.unwritablePath();
+  if (path) {
+    const uid = typeof process.getuid === "function" ? process.getuid() : "?";
+    throw new AgentError("environment", `cannot write ${path} as uid ${uid}. Make the data directory writable for this user. With rootless podman, add compose.podman.yaml: podman-compose -f compose.yaml -f compose.podman.yaml …`, {
+      field: "data",
+      details: { path, uid },
+    });
+  }
+}
+
+/**
+ * 実モデルを呼ぶ前の確認。ollama/ のモデルは ollama に届いて pull 済みであること、それ以外のモデルがあれば pi があること。
+ * モックなら保存先だけを確かめる。
+ */
+async function preflight(opts: { models: boolean }): Promise<void> {
+  checkWritable();
+  if (!opts.models) return;
+  const models = configuredModels(config.harness);
+  const ollamaModels = models.filter(isOllamaModel);
+  const ollamaNames = [...ollamaModels.map(ollamaName), ...(config.harness.embedding.provider === "ollama" ? [config.harness.embedding.model] : [])];
+  const base = ollamaBaseUrl(config.harness.ollama);
+  const problem = await ollamaProblem(base, ollamaNames);
+  if (problem) throw new AgentError("environment", problem, { field: "ollama", details: { base_url: base } });
+  if (ollamaModels.length < models.length && !locatePi()) {
+    throw new AgentError("environment", `pi was not found (PI_BIN=${process.env.PI_BIN ?? "pi"}). Install pi, or use --mock. In the container, the image was built without pi (INSTALL_PI=0); rebuild it: docker compose build brainstorm`, {
+      field: "pi",
+    });
+  }
+}
 
 function fail(e: AgentError): number {
   const result = toErrorResult(e);
@@ -159,10 +196,12 @@ function readBrief(path: string): Record<string, unknown> {
   return brief;
 }
 
-/** モデル呼び出しの層: RoutedLlm → RateLimitedLlm → pi（モックなら流量制限なし）。 */
+/** モデル呼び出しの層: RoutedLlm → RateLimitedLlm → ollama か pi（モックなら流量制限なし）。 */
 function llmStack(maxCalls: number | null = null) {
-  const inner = values.mock ? new MockLlm() : new PiCliLlm({ timeoutMs: config.harness.llm_timeout_ms });
-  return buildLlmStack(inner, config.harness, { rateLimit: !values.mock, maxCalls });
+  const timeoutMs = config.harness.llm_timeout_ms;
+  const inner = values.mock ? new MockLlm() : new ProviderSwitchLlm(new OllamaLlm(config.harness.ollama, { timeoutMs }), new PiCliLlm({ timeoutMs }));
+  // モックは冷却状態を保存しない（実モデルの記録を汚さない）。
+  return buildLlmStack(inner, config.harness, { rateLimit: !values.mock, maxCalls, ...(values.mock ? {} : { persist: store.healthPersistence() }) });
 }
 
 /** --brief と --theme / --constraint / --audience / --offline を合わせた依頼。 */
@@ -178,13 +217,16 @@ function requestParams(): Record<string, unknown> {
 }
 
 async function run(): Promise<number> {
+  await preflight({ models: !values.mock });
+  const { llm, limiter } = llmStack();
+  const beat = withHeartbeat(progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)), 30_000);
   const deps: RunDeps = {
     config,
-    llm: llmStack().llm,
-    embedder,
+    llm,
+    embedder: withLimits(embedder, limiter),
     store,
     ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }),
-    onProgress: progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)),
+    onProgress: beat.progress,
   };
   const params = { ...requestParams(), ...(values["run-id"] !== undefined ? { run_id: values["run-id"] } : {}) };
   let replaySeeds: Seed[] | undefined;
@@ -192,7 +234,7 @@ async function run(): Promise<number> {
     replaySeeds = store.loadRuns().find((r) => r.run_id === values["replay-seeds"])?.seeds;
     if (!replaySeeds) throw new AgentError("not_found", `run not found: ${values["replay-seeds"]}`, { field: "replay-seeds" });
   }
-  const result = await brainstorm(params, deps, actor, replaySeeds ? { replaySeeds } : {});
+  const result = await brainstorm(params, deps, actor, replaySeeds ? { replaySeeds } : {}).finally(beat.stop);
   return emit(result, (r) => formatRun(r, fmt()));
 }
 
@@ -208,8 +250,9 @@ function durationMs(v: string | undefined): number | undefined {
 async function loop(): Promise<number> {
   if (values["run-id"] !== undefined) throw new AgentError("invalid_input", "loop names its runs <loop_id>-<n>; --run-id is not accepted", { field: "run-id" });
   authorize(actor, "loop");
+  await preflight({ models: !values.mock });
   const maxCalls = num("max-calls", values["max-calls"]) ?? config.harness.loop.max_calls;
-  const { llm, budget } = llmStack(maxCalls);
+  const { llm, budget, limiter } = llmStack(maxCalls);
   // 1 回目の Ctrl-C は新しい run を始めない。2 回目は実行中の run も中断する。
   const stop = new AbortController();
   const abort = new AbortController();
@@ -220,7 +263,7 @@ async function loop(): Promise<number> {
     } else abort.abort();
   };
   process.on("SIGINT", onSigint);
-  const deps: RunDeps = { config, llm, embedder, store, signal: abort.signal, ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }) };
+  const deps: RunDeps = { config, llm, embedder: withLimits(embedder, limiter), store, signal: abort.signal, ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }) };
   const params = {
     ...requestParams(),
     ...(values.runs !== undefined ? { runs: num("runs", values.runs) } : {}),
@@ -266,6 +309,7 @@ function show(): number {
 }
 
 function review(): number {
+  checkWritable();
   const [ideaId, verdict] = positionals.slice(1);
   const r = reviewIdea({ idea_id: ideaId, verdict, ...(values.reason !== undefined ? { reason: values.reason } : {}) }, store, actor);
   return emit(r, (x) => formatReview(x, fmt()));
@@ -296,6 +340,7 @@ function lineReader(): { read: (prompt: string) => Promise<string | null>; close
 
 async function triageCommand(): Promise<number> {
   rejectJson("triage");
+  checkWritable();
   const io = lineReader();
   try {
     const summary = await triage(store, values["run-id"] !== undefined ? { run: values["run-id"] } : {}, terminalDecider(io.read, (t) => process.stdout.write(`${t}\n`), fmt()), actor);

@@ -1,9 +1,10 @@
 # ハーネス全体設定
-generator_models:              # 異種モデル生成。pi のモデル ID（provider/model）
-  - openrouter/nvidia/nemotron-3.5-lightning:free
-  - openrouter/openrouter/free   # 出力上限 4.1K。CLI 経路（max_tokens 指定不可）では 15 案で打ち切られることがある
-critic_model: openrouter/nvidia/nemotron-3.5-lightning:free
-scorer_model: openrouter/nvidia/nemotron-3.5-lightning:free
+# モデル ID は provider/model。ollama/<名前> はローカルの ollama を直接呼ぶ（pi を通さない）。
+# それ以外（openrouter/... など）は pi 経由で呼ぶ。例: openrouter/nvidia/nemotron-3.5-lightning:free
+generator_models:              # 異種モデル生成。pull 済みのモデルを並べる（ollama list）
+  - ollama/qwen3:8b
+critic_model: ollama/qwen3:8b
+scorer_model: ollama/qwen3:8b
 temperature: 0.9               # 上げすぎない（上限 1.2）。多様性はシードと軸で稼ぐ
 max_tokens: 4000
 ideas_per_model: 15
@@ -29,19 +30,26 @@ selection:
   top_k: 3
   wildcards: 1
   weights: { novelty: 0.4, feasibility: 0.3, impact: 0.3 }
+  skip_scoring_when_all_selected: true   # 候補が top_k 以下なら採点の呼び出しを省く（推定スコアは付かない）
 
 embedding:
-  provider: hash               # hash | openrouter
-  model: openai/text-embedding-3-small   # provider=openrouter のときのみ使用
+  provider: hash               # hash | ollama | openrouter
+  model: bge-m3                # provider=ollama なら ollama のモデル名（ollama pull bge-m3）、openrouter なら openai/text-embedding-3-small など
   dims: 512                    # provider=hash の次元
 
 data_dir: data
 
+# ollama/ のモデルの呼び先。環境変数 OLLAMA_BASE_URL が base_url より優先する
+ollama:
+  base_url: http://127.0.0.1:11434
+  num_ctx: 8192                # 生成プロンプト＋15 案の出力が収まる長さ
+  keep_alive: 10m              # 呼び出しの合間もモデルを載せたままにする
+  think: false                 # qwen3 などの思考を切る（数倍速い）。思考に対応しないモデルだけなら行ごと消す
+
 # モデル自動切替: 429・402・5xx などで失敗したモデルを冷却し、次の候補で呼び直す
+# ローカルの ollama だけなら切替先は空でよい。クラウドへ逃がすなら pi のモデル ID を足す
 routing:
-  fallback_models:
-    - openrouter/openrouter/free
-    - openrouter/nvidia/nemotron-3.5-lightning:free
+  fallback_models: []
   cooldown_ms: { rate_limited: 60000, exhausted: 3600000, unavailable: 3600000, transient: 15000 }
 
 # 外向きのレート制限。キーは provider（モデル ID の最初の / より前）。default はその他すべて
@@ -49,10 +57,11 @@ rate_limits:
   max_wait_ms: 20000           # 枠が空くまでの待ちがこれを超えるなら別モデルへ切り替える
   providers:
     default: { rpm: 20, concurrency: 2 }
+    ollama: { rpm: 600, concurrency: 1 }   # GPU 1 枚で 1 本ずつ。並べても ollama 側で順番待ちになる
     openrouter: { rpm: 20, concurrency: 4 }
 
 # loop コマンド（量産）の既定
 loop:
-  concurrency: 2               # 並行に回す run 数
+  concurrency: 1               # 並行に回す run 数（ローカル 1 モデルなら 1 で十分）
   max_consecutive_failures: 3  # 連続でこの数だけ run が失敗したら止める
   max_calls: 300               # 1 回の loop でのモデル呼び出し総数の上限

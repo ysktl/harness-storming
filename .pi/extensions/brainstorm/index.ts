@@ -9,7 +9,7 @@
  *   （idea_id は短縮形 `9de84901:3` や `latest:3` も使える）
  *   ツール brainstorm / search_ideas / get_idea / review_idea（エージェントから呼べる。定義は src/agent/tools.ts）
  *
- * LLM 呼び出しは ctx.modelRegistry.complete() を使うので、pi の認証・プロバイダ設定がそのまま効き、
+ * `ollama/` で始まるモデルはローカルの ollama を直接呼ぶ。それ以外は ctx.modelRegistry.complete() を使うので、pi の認証・プロバイダ設定がそのまま効き、
  * temperature / maxTokens も harness.yaml の値で指定できる。その外側にモデル自動切替とレート制限を重ねる。
  *
  * 権限（config/rbac.yaml）: ツールは principal `agent`、スラッシュコマンドは BRAINSTORM_PRINCIPAL か OS のユーザ名。
@@ -17,7 +17,8 @@
 import { fileURLToPath } from "node:url";
 import { createEmbedder } from "../../../src/adapters/embedder.ts";
 import { MockLlm } from "../../../src/adapters/llm.ts";
-import { buildLlmStack } from "../../../src/adapters/router.ts";
+import { OllamaLlm, ollamaBaseUrl, ProviderSwitchLlm } from "../../../src/adapters/ollama.ts";
+import { buildLlmStack, withLimits } from "../../../src/adapters/router.ts";
 import { AGENT_PRINCIPAL, type Actor, actorFor, authorize, humanPrincipal } from "../../../src/agent/authz.ts";
 import { AgentError } from "../../../src/agent/contract.ts";
 import { AGENT_TOOLS, runTool } from "../../../src/agent/tools.ts";
@@ -112,7 +113,9 @@ function parseCommandArgs(args: string): Invocation {
 }
 
 function storeFor(): { config: ReturnType<typeof loadConfig>; store: HistoryStore } {
-  const config = loadConfig(ROOT);
+  // 別の設定（CLI の --root に当たる）と保存先（--data に当たる）。テストや別の履歴で使う。
+  const config = loadConfig(process.env.BRAINSTORM_ROOT ?? ROOT);
+  if (process.env.BRAINSTORM_DATA_DIR) config.harness.data_dir = process.env.BRAINSTORM_DATA_DIR;
   return { config, store: new HistoryStore(config.harness.data_dir) };
 }
 
@@ -122,24 +125,28 @@ function humanActor(): Actor {
 }
 
 /** 冷却状態とレート制限の枠を、拡張が生きている間は呼び出しをまたいで共有する。 */
-const stacks = new WeakMap<ModelRegistry, LlmClient>();
-function routedLlm(registry: ModelRegistry, config: ReturnType<typeof loadConfig>): LlmClient {
-  let llm = stacks.get(registry);
-  if (!llm) stacks.set(registry, (llm = buildLlmStack(new PiRegistryLlm(registry), config.harness, { rateLimit: true }).llm));
-  return llm;
+const stacks = new WeakMap<ModelRegistry, ReturnType<typeof buildLlmStack>>();
+function llmStackFor(registry: ModelRegistry, config: ReturnType<typeof loadConfig>, store: HistoryStore): ReturnType<typeof buildLlmStack> {
+  let stack = stacks.get(registry);
+  if (!stack) stacks.set(registry, (stack = buildLlmStack(new ProviderSwitchLlm(new OllamaLlm(config.harness.ollama, { timeoutMs: config.harness.llm_timeout_ms }), new PiRegistryLlm(registry)), config.harness, { rateLimit: true, persist: store.healthPersistence() })));
+  return stack;
 }
 
 function runDepsFor(ctx: Ctx, opts: { mock: boolean; offline: boolean; signal?: AbortSignal; onProgress: (stage: string, msg: string) => void }): RunDeps {
   const { config, store } = storeFor();
-  const embedder = createEmbedder(config.harness.embedding, async () => {
-    const key = await ctx.modelRegistry.getApiKeyForProvider("openrouter");
-    if (!key) throw new Error("no OpenRouter credentials in pi");
-    return key;
+  const embedder = createEmbedder(config.harness.embedding, {
+    openRouterKey: async () => {
+      const key = await ctx.modelRegistry.getApiKeyForProvider("openrouter");
+      if (!key) throw new Error("no OpenRouter credentials in pi");
+      return key;
+    },
+    ollamaBaseUrl: ollamaBaseUrl(config.harness.ollama),
   });
+  const stack = opts.mock ? null : llmStackFor(ctx.modelRegistry, config, store);
   return {
     config,
-    llm: opts.mock ? new MockLlm() : routedLlm(ctx.modelRegistry, config),
-    embedder,
+    llm: stack ? stack.llm : new MockLlm(),
+    embedder: withLimits(embedder, stack?.limiter ?? null),
     store,
     ...(opts.mock || opts.offline ? {} : { fetchFeed: httpFeedFetcher }),
     ...(opts.signal ? { signal: opts.signal } : {}),
