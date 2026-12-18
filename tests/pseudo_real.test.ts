@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import brainstormExtension from "../.pi/extensions/brainstorm/index.ts";
-import { OpenRouterEmbedder } from "../src/adapters/embedder.ts";
+import { HashEmbedder, OpenRouterEmbedder } from "../src/adapters/embedder.ts";
 import { MockLlm } from "../src/adapters/llm.ts";
 import { RateLimitedEmbedder, RateLimiter } from "../src/adapters/ratelimit.ts";
 import { parse, stringify } from "yaml";
@@ -31,7 +31,7 @@ const PI_ROOT = (() => {
   cpSync(join(ROOT, "config"), join(root, "config"), { recursive: true });
   const file = join(root, "config/harness.yaml");
   const h = parse(readFileSync(file, "utf8")) as Record<string, unknown> & { routing: Record<string, unknown> };
-  Object.assign(h, { generator_models: [GEN_A, GEN_B], critic_model: GEN_A, scorer_model: GEN_A });
+  Object.assign(h, { generator_models: [GEN_A, GEN_B], critic_model: GEN_A, scorer_model: GEN_A, embedding: { provider: "hash", model: "unused", dims: 512 } });
   h.routing.fallback_models = [GEN_B, GEN_A];
   writeFileSync(file, stringify(h));
   return root;
@@ -48,14 +48,22 @@ function cli(args: string[], data: string, env: Record<string, string>, root = P
 
 // ---- ollama（OllamaLlm）------------------------------------------------------
 
-/** ollama の /api/tags・/api/chat の偽物。chat には MockLlm の応答を返し、受け取った本文を記録する。 */
+/** ollama の /api/tags・/api/chat・/api/embed の偽物。chat には MockLlm の応答、embed にはハッシュ埋め込みを返し、受け取った本文を記録する。 */
 async function fakeOllama(models: string[]) {
   const mock = new MockLlm();
+  const hash = new HashEmbedder(64);
   const chats: { model: string; think?: boolean; options: Record<string, number> }[] = [];
+  const embeds: { model: string; inputs: number }[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const c of req) body += c;
     if (req.url === "/api/tags") return res.writeHead(200).end(JSON.stringify({ models: models.map((name) => ({ name, model: name })) }));
+    if (req.url === "/api/embed") {
+      const e = JSON.parse(body) as { model: string; input: string[] };
+      embeds.push({ model: e.model, inputs: e.input.length });
+      if (!models.includes(e.model)) return res.writeHead(404).end(JSON.stringify({ error: `model '${e.model}' not found` }));
+      return res.writeHead(200).end(JSON.stringify({ embeddings: await hash.embed(e.input) }));
+    }
     const b = JSON.parse(body) as { model: string; think?: boolean; options: Record<string, number>; messages: { content: string }[] };
     chats.push({ model: b.model, ...(b.think !== undefined ? { think: b.think } : {}), options: b.options });
     if (!models.includes(b.model)) return res.writeHead(404).end(JSON.stringify({ error: `model '${b.model}' not found` }));
@@ -63,7 +71,7 @@ async function fakeOllama(models: string[]) {
     res.writeHead(200).end(JSON.stringify({ message: { role: "assistant", content: `<think>\n</think>\n${text}` }, done_reason: "stop" }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, chats, close: () => server.close() };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, chats, embeds, close: () => server.close() };
 }
 
 /** spawnSync は待つ間イベントループを止め、同じプロセスの偽サーバが応答できないので、非同期で子プロセスを待つ。 */
@@ -79,7 +87,7 @@ function cliAsync(args: string[], data: string, env: Record<string, string>): Pr
 }
 
 test("CLI with ollama: the shipped config runs without pi, sends temperature, num_predict and think, and strips <think>", async () => {
-  const ollama = await fakeOllama(["qwen3:8b"]);
+  const ollama = await fakeOllama(["qwen3:8b", "bge-m3"]);
   try {
     const res = await cliAsync(["run", "--offline", "--json"], mkdtempSync(join(tmpdir(), "pseudo-ollama-")), { OLLAMA_BASE_URL: ollama.url });
     assert.equal(res.status, 0, res.stderr);
@@ -91,6 +99,8 @@ test("CLI with ollama: the shipped config runs without pi, sends temperature, nu
     assert.ok(ollama.chats.every((c) => c.options.num_predict === 4000 && c.options.num_ctx === 8192));
     // 発散は設定の temperature、構造化と採点は 0.2（pi の CLI では渡せなかった値）。
     assert.deepEqual([...new Set(ollama.chats.map((c) => c.options.temperature))].sort(), [0.2, 0.9]);
+    // 類似度ゲートの埋め込みも ollama の bge-m3 で、生成モデルの出力を 1 回にまとめて送る。
+    assert.ok(ollama.embeds.length > 0 && ollama.embeds.every((e) => e.model === "bge-m3" && e.inputs > 1));
   } finally {
     ollama.close();
   }
@@ -104,7 +114,8 @@ test("CLI with ollama: a model that is not pulled, or no ollama at all, is repor
     const err = JSON.parse(missing.stdout).error;
     assert.equal(err.field, "ollama");
     assert.match(err.message, /ollama pull qwen3:8b/);
-    assert.equal(ollama.chats.length, 0);
+    assert.match(err.message, /bge-m3/, "the embedding model is checked too");
+    assert.equal(ollama.chats.length + ollama.embeds.length, 0);
   } finally {
     ollama.close();
   }

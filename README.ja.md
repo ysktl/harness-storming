@@ -14,8 +14,8 @@ temperature を上げてランダムにするのではなく、次の 4 層で�
 ## 必要なもの
 
 - Node.js 24 以上（`.ts` を直接実行します）
-- [ollama](https://ollama.com) と、生成に使うモデル（既定設定は `qwen3:8b`。VRAM 8GB 程度で動きます）
-  - 用意: `ollama pull qwen3:8b`。確認: `ollama list`
+- [ollama](https://ollama.com) と、生成に使うモデルと埋め込みモデル（既定設定は `qwen3:8b` と `bge-m3`。VRAM 8GB 程度で動きます）
+  - 用意: `ollama pull qwen3:8b && ollama pull bge-m3`。確認: `ollama list`
 - クラウドのモデル（`openrouter/...` など）を使う場合だけ、`pi` CLI とそのプロバイダ認証（確認: `pi auth check --provider openrouter`）
 
 ## セットアップ
@@ -199,10 +199,10 @@ pi の中で次のコマンドが使えます。
 |---|---|---|
 | `generator_models` | `ollama/qwen3:8b` | 生成に使うモデル ID（`provider/model`）。`ollama/<名前>` はローカルの ollama、それ以外は pi 経由。複数指定で異種モデル生成 |
 | `temperature` | 0.9 | 1.2 を超える値は拒否されます。多様性はシードと軸で稼ぎます |
-| `similarity_threshold` | 0.82 | 過去案との類似度がこれ以上なら捨てる |
+| `similarity_threshold` | 0.82 | 過去案との類似度がこれ以上なら捨てる。値は `bge-m3` 向け。埋め込み器を変えたら合わせ直す |
 | `min_candidates` | 6 | 残った案がこれ未満なら、既出案を避けるよう追加で発散させる |
 | `selection.top_k` / `wildcards` | 3 / 1 | 残す案の数 |
-| `embedding.provider` | `hash` | `hash`（ローカル、API 不要）、`ollama`（意味的な類似を検出。`embedding.model` を pull しておく。例 `ollama pull bge-m3`）、`openrouter`（クレジットが必要） |
+| `embedding.provider` | `ollama` | `ollama`（`embedding.model` の `bge-m3` で言い換えを検出。pull しておく）、`hash`（モデル不要。言い換えどうしでも 0.6 未満になり、類似ゲートはほぼ効かない。`--mock` は常にこれを使う）、`openrouter`（クレジットが必要） |
 | `ollama.base_url` / `num_ctx` / `think` | `http://127.0.0.1:11434` / `8192` / `false` | ollama の接続先（環境変数 `OLLAMA_BASE_URL` が優先）、文脈長、思考の有無。qwen3 は思考を切ると数倍速い |
 
 | `routing.fallback_models` | なし | モデルが失敗したときや冷却中に、順に試すモデル。クラウドへ逃がすなら pi のモデル ID を書く |

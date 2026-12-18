@@ -13,7 +13,7 @@ npm test                                    # node --test（モック LLM・偽 
 scripts/ci-container-check.sh               # compose のサンドボックスと egress（使い捨て data を使う）
 npm run typecheck                           # tsc --noEmit
 node src/cli.ts run --mock --offline        # オフライン通し実行
-node src/cli.ts run [--theme T] [--run-id ID]   # 実モデル（既定は ollama/qwen3:8b。ollama serve と ollama pull が要る）
+node src/cli.ts run [--theme T] [--run-id ID]   # 実モデル（既定は ollama/qwen3:8b と埋め込み bge-m3。ollama serve と ollama pull が要る）
 node src/cli.ts review <idea_id> accept|reject [--reason R]
 node src/cli.ts search [--query Q] [--json] / show <idea_id> [--json]
 node src/cli.ts triage [--run-id latest] / report [--out F] / run --brief briefs/example.yaml
@@ -31,6 +31,7 @@ pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm
 - 人間向けの表示と対話は `src/ui/`（`format.ts` 整形、`triage.ts` 仕分け、`report.ts` HTML、`progress.ts` 進捗）。入力は `src/agent/contract.ts` の結果契約で、処理はユースケース層を呼ぶ。`--json` の出力には使わない。設計は `docs/human-interface-plan.md`。
 - モデル呼び出しは `RoutedLlm`（自動切替）→ `RateLimitedLlm`（provider ごとの rpm・同時数と呼び出し予算）→ 実体の順に重ねる（`src/adapters/router.ts` の `buildLlmStack`）。コアに切替や流量制限を入れない。設計は `docs/security-throughput-plan.md`。
 - 権限は `config/rbac.yaml` と `src/agent/authz.ts`。書き込み（run・loop・review）はユースケース層で `authorize` し、読み取りは各入口で確かめる。pi のツールは principal `agent` で動く。新しい入口やツールを足したら権限の確認も足す。
+- 埋め込みの既定は ollama の `bge-m3`。`--mock`（CLI と pi 拡張）は設定によらず `HashEmbedder` を使い、モデルを一切呼ばない。`similarity_threshold` と `clusters.threshold` は埋め込み器ごとに意味が違う（hash は言い換えでも 0.6 未満、bge-m3 は無関係な案でも 0.5〜0.65）。
 - `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`childEnv`）。偽 pi（`tests/fixtures/fake-pi.ts`）の制御用変数は許可リストを通るよう `PI_` で始める。
 - コンテナ内では Node の権限モデルが pi にも引き継がれる。pi に要る読み書きは `docker/entrypoint.sh` で足す。検証用に pi なしのイメージを組むときは `harness-storming:local` を上書きしない（`harness-storming:ci` を使う）。
 - `facet_stats.json` と `model_health.json` の読み書きは `withFileLock` の中で行う（`updateStats` / `mergeModelHealth`）。`loadStats` → `saveStats` を直接つながない。
