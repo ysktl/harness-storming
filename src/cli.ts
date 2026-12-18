@@ -108,7 +108,8 @@ const config = loadConfig(root);
 if (values.data) config.harness.data_dir = resolve(values.data);
 const store = new HistoryStore(config.harness.data_dir);
 const actor = actorFor(config.rbac, humanPrincipal());
-const embedder = createEmbedder(config.harness.embedding, {
+// --mock はモデルを呼ばないので、埋め込みも設定によらず hash にする。
+const embedder = createEmbedder(values.mock ? { ...config.harness.embedding, provider: "hash" } : config.harness.embedding, {
   openRouterKey: async () => execFileSync(process.env.PI_BIN ?? "pi", ["auth", "print-api-key", "--provider", "openrouter"], { encoding: "utf8" }).trim(),
   ollamaBaseUrl: ollamaBaseUrl(config.harness.ollama),
 });

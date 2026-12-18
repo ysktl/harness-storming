@@ -14,8 +14,8 @@ See [docs/plan.md](docs/plan.md) for the design and [the original specification]
 ## Requirements
 
 - Node.js 24 or later (runs `.ts` files directly)
-- [ollama](https://ollama.com) and a generation model (the default configuration uses `qwen3:8b`, which runs in about 8 GB of VRAM)
-  - Set up with `ollama pull qwen3:8b`; check with `ollama list`
+- [ollama](https://ollama.com), a generation model, and an embedding model (the default configuration uses `qwen3:8b`, which runs in about 8 GB of VRAM, and `bge-m3`)
+  - Set up with `ollama pull qwen3:8b && ollama pull bge-m3`; check with `ollama list`
 - Only for cloud models (`openrouter/...` and so on): the `pi` CLI and provider credentials (check with `pi auth check --provider openrouter`)
 
 ## Setup
@@ -199,10 +199,10 @@ Frequently changed settings:
 |---|---:|---|
 | `generator_models` | `ollama/qwen3:8b` | Model IDs (`provider/model`) used for generation. `ollama/<name>` calls the local ollama; other IDs go through pi. Multiple models enable mixed-model generation. |
 | `temperature` | `0.9` | Values above `1.2` are rejected. Diversity comes from seeds and facets. |
-| `similarity_threshold` | `0.82` | Ideas at or above this similarity to earlier ideas are discarded. |
+| `similarity_threshold` | `0.82` | Ideas at or above this similarity to earlier ideas are discarded. The value is tuned for `bge-m3`; other embedders need their own value. |
 | `min_candidates` | `6` | If fewer ideas pass, generate more while avoiding existing ideas. |
 | `selection.top_k` / `wildcards` | `3` / `1` | Number of ideas to keep. |
-| `embedding.provider` | `hash` | `hash` is local and needs no API. `ollama` detects semantic similarity; pull `embedding.model` first (for example `ollama pull bge-m3`). `openrouter` requires credits. |
+| `embedding.provider` | `ollama` | `ollama` detects paraphrases with `embedding.model` (`bge-m3`; pull it first). `hash` needs no model but scores paraphrases below 0.6, so the similarity gate rarely fires; `--mock` always uses it. `openrouter` requires credits. |
 | `ollama.base_url` / `num_ctx` / `think` | `http://127.0.0.1:11434` / `8192` / `false` | Where ollama runs (the `OLLAMA_BASE_URL` environment variable takes precedence), the context length, and whether the model thinks. qwen3 is several times faster with thinking off. |
 
 | `routing.fallback_models` | None | Models to try, in order, when a model fails or is cooling down. Add pi model IDs to fall back to the cloud. |

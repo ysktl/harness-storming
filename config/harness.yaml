@@ -11,13 +11,13 @@ ideas_per_model: 15
 llm_retries: 2
 llm_timeout_ms: 180000
 
-similarity_threshold: 0.82     # これ以上似ている案は棄却（Exclusion）
+similarity_threshold: 0.82     # これ以上似ている案は棄却（Exclusion）。値は埋め込み器ごとに意味が違う（bge-m3 向け）
 history_window: 0              # 0 = 全履歴と比較。N > 0 なら直近 N 件
 min_candidates: 6              # 通過候補がこれ未満なら critic で再発散
 critic_rounds: 1
 
 clusters:
-  threshold: 0.6               # 貪欲リーダー法でクラスタに入れる類似度
+  threshold: 0.75              # 貪欲リーダー法でクラスタに入れる類似度。bge-m3 は同じテーマの無関係な案どうしでも 0.5〜0.65 になる
   min_size: 3                  # この件数以上を飽和クラスタとみなす
   top_m: 5                     # 禁止タグとして渡す飽和クラスタ数
 static_anti_patterns:          # 既知の飽和パターン（常に禁止タグに含める）
@@ -32,8 +32,10 @@ selection:
   weights: { novelty: 0.4, feasibility: 0.3, impact: 0.3 }
   skip_scoring_when_all_selected: true   # 候補が top_k 以下なら採点の呼び出しを省く（推定スコアは付かない）
 
+# 類似度ゲートとクラスタの埋め込み。--mock の実行は設定によらず hash を使う（モデルを呼ばない）
+# hash は言い換えを見分けられない（言い換えどうしでも 0.6 未満）ので、実モデルの run ではゲートがほぼ効かない
 embedding:
-  provider: hash               # hash | ollama | openrouter
+  provider: ollama             # ollama | hash | openrouter
   model: bge-m3                # provider=ollama なら ollama のモデル名（ollama pull bge-m3）、openrouter なら openai/text-embedding-3-small など
   dims: 512                    # provider=hash の次元
 

@@ -134,7 +134,8 @@ function llmStackFor(registry: ModelRegistry, config: ReturnType<typeof loadConf
 
 function runDepsFor(ctx: Ctx, opts: { mock: boolean; offline: boolean; signal?: AbortSignal; onProgress: (stage: string, msg: string) => void }): RunDeps {
   const { config, store } = storeFor();
-  const embedder = createEmbedder(config.harness.embedding, {
+  // --mock はモデルを呼ばないので、埋め込みも設定によらず hash にする。
+  const embedder = createEmbedder(opts.mock ? { ...config.harness.embedding, provider: "hash" } : config.harness.embedding, {
     openRouterKey: async () => {
       const key = await ctx.modelRegistry.getApiKeyForProvider("openrouter");
       if (!key) throw new Error("no OpenRouter credentials in pi");
