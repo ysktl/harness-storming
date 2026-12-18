@@ -20,8 +20,8 @@ temperature を上げてランダムにするのではなく、次の 4 層で�
 ## セットアップ
 
 ```bash
-git clone https://github.com/ysktl/herness-storming.git
-cd herness-storming
+git clone https://github.com/ysktl/harness-storming.git
+cd harness-storming
 npm install
 ```
 
