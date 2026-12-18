@@ -37,6 +37,8 @@ export type HarnessConfig = {
     weights: { novelty: number; feasibility: number; impact: number };
     /** 候補が top_k 以下（全件が選ばれる）なら採点の呼び出しを省く。 */
     skip_scoring_when_all_selected: boolean;
+    /** 採点の前に、発散軸の制約を破る案をモデルに見つけさせて落とす。 */
+    check_constraint: boolean;
   };
   embedding: { provider: EmbeddingProvider; model: string; dims: number };
   /** `ollama/` で始まるモデルの呼び先。think: null ならモデル既定（送らない）。 */
@@ -87,13 +89,16 @@ export type Idea = {
 export type Scores = { novelty: number; feasibility: number; impact: number; total: number };
 
 export type IdeaStatus = "pending" | "accepted" | "rejected";
-export type RejectReason = "similarity" | "viability" | "not_selected";
+export type RejectReason = "similarity" | "viability" | "constraint" | "not_selected";
 
 export type IdeaRecord = {
   idea_id: string;
   model: string;
   idea: Idea;
+  /** 履歴（過去の run）との最大類似度。同じ run の中の重複で棄却した案では、これより高い類似度で落ちている。 */
   max_similarity: number;
+  /** reject_reason が constraint のとき、案のどこが発散軸の制約を破るか（制約チェックのモデルの答え）。 */
+  constraint_violation?: string;
   scores: Scores | null;
   is_wildcard: boolean;
   status: IdeaStatus;
@@ -151,6 +156,8 @@ export type LlmOptions = {
   maxTokens: number;
   signal?: AbortSignal;
   onEvent?: (event: LlmEvent) => void;
+  /** この呼び出しだけ思考を有効・無効にする（ollama のみ。設定の ollama.think が null なら送らない）。 */
+  think?: boolean;
 };
 
 export interface LlmClient {

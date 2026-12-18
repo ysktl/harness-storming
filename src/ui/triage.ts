@@ -43,8 +43,8 @@ export async function triage(store: HistoryStore, opts: { run?: string }, decide
 }
 
 export function formatTriageSummary(s: TriageSummary): string {
-  if (s.total === 0) return "未レビューの案はありません。";
-  return `accept ${s.accepted} / reject ${s.rejected} / skip ${s.skipped}${s.remaining > 0 ? ` / 未処理 ${s.remaining}` : ""}（全 ${s.total} 件）`;
+  if (s.total === 0) return "No ideas are pending review.";
+  return `accept ${s.accepted} / reject ${s.rejected} / skip ${s.skipped}${s.remaining > 0 ? ` / remaining ${s.remaining}` : ""} (${s.total} total)`;
 }
 
 /** 1 行読む。入力が終わったら null。 */
@@ -63,7 +63,7 @@ export function terminalDecider(read: ReadLine, print: (text: string) => void, f
       switch (key.trim().toLowerCase()) {
         case "a":
         case "r": {
-          const reason = await read("理由（空 Enter で省略）> ");
+          const reason = await read("Reason (Enter to skip)> ");
           const action = key.trim().toLowerCase() === "a" ? "accept" : "reject";
           return reason?.trim() ? { action, reason: reason.trim() } : { action };
         }
@@ -76,7 +76,7 @@ export function terminalDecider(read: ReadLine, print: (text: string) => void, f
         case "q":
           return { action: "quit" };
         default:
-          print("a / r / s / d / q のいずれかを入力してください。");
+          print("Enter one of a / r / s / d / q.");
       }
     }
   };

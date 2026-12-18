@@ -169,7 +169,7 @@ function errorText(e: unknown): string {
   return e instanceof AgentError ? `${e.message}${e.code === "invalid_input" && e.details ? ` ${JSON.stringify(e.details)}` : ""}` : e instanceof Error ? e.message : String(e);
 }
 
-const TRIAGE_CHOICES = { accept: "accept（採用）", reject: "reject（不採用）", skip: "skip（あとで）", quit: "終了" } as const;
+const TRIAGE_CHOICES = { accept: "accept", reject: "reject", skip: "skip (later)", quit: "quit" } as const;
 
 /** pi のダイアログで仕分ける decide。選択を閉じたら終了として扱う。 */
 function dialogDecider(ctx: Ctx, fmt: FormatOptions): Decide {
@@ -177,7 +177,7 @@ function dialogDecider(ctx: Ctx, fmt: FormatOptions): Decide {
     const card = [`[${index + 1}/${total}]`, ...formatIdeaCard(item.idea, "", fmt)].join("\n");
     const choice = await ctx.ui.select(card, Object.values(TRIAGE_CHOICES));
     if (choice === TRIAGE_CHOICES.accept || choice === TRIAGE_CHOICES.reject) {
-      const reason = (await ctx.ui.input("理由（空のままでも可）", "例: 小さく試せる"))?.trim();
+      const reason = (await ctx.ui.input("Reason (optional)", "e.g. easy to pilot small"))?.trim();
       const action = choice === TRIAGE_CHOICES.accept ? "accept" : "reject";
       return reason ? { action, reason } : { action };
     }

@@ -84,8 +84,8 @@ test("CLI loop prints a summary and the JSON contract", () => {
   const run = (args: string[]) => spawnSync(process.execPath, [join(ROOT, "src/cli.ts"), "loop", ...args, "--mock", "--offline", "--data", data], { encoding: "utf8" });
   const human = run(["--runs", "3", "--concurrency", "2"]);
   assert.equal(human.status, 0, human.stderr);
-  assert.match(human.stdout, /停止理由: 指定の run 数に達した/);
-  assert.match(human.stdout, /run {6}成功 3 \/ 失敗 0/);
+  assert.match(human.stdout, /stopped: reached the requested number of runs/);
+  assert.match(human.stdout, /runs {5}ok 3 \/ failed 0/);
   assert.equal((human.stderr.match(/\[loop\] .* ok:/g) ?? []).length, 3);
 
   const json = run(["--duration", "1h", "--max-calls", "5", "--json"]);

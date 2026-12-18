@@ -14,8 +14,8 @@ See [docs/plan.md](docs/plan.md) for the design and [the original specification]
 ## Requirements
 
 - Node.js 24 or later (runs `.ts` files directly)
-- [ollama](https://ollama.com), a generation model, and an embedding model (the default configuration uses `qwen3:8b`, which runs in about 8 GB of VRAM, and `bge-m3`)
-  - Set up with `ollama pull qwen3:8b && ollama pull bge-m3`; check with `ollama list`
+- [ollama](https://ollama.com), a generation model, and an embedding model (the default configuration uses `qwen3:14b`, which fits in 12 GB of VRAM, and `bge-m3`; with 8 GB of VRAM, set the models to `ollama/qwen3:8b`)
+  - Set up with `ollama pull qwen3:14b && ollama pull bge-m3`; check with `ollama list`
 - Only for cloud models (`openrouter/...` and so on): the `pi` CLI and provider credentials (check with `pi auth check --provider openrouter`)
 
 ## Setup
@@ -57,27 +57,27 @@ In a brief, command-line flags take precedence, and `--constraint` adds to the b
 Example output:
 
 ```text
-run 9de84901  2026-12-18 18:29   テーマ: なし
-  シード    [rss:news-nhk] 台風13号 影響は長時間続く … | [statistics] …
-  発散軸    対象 … / 介入 … / 制約 … / 思考 …
-  生成 15 件 → 類似で棄却 0 / 成立条件不足 2 / 選出 4
+run en-1  2026-12-19 01:37   theme: public transit in rural areas
+  seeds         [rss:news-bbc-world] … | [structured-tuple] region=remote island / scale=a team of 10 / …
+  axes          target … / intervention … / constraint zero cost to build and run / operator …
+  generated 15 → rejected as similar 0 / missing who/cost/how 0 / breaks constraint 0 / selected 4
 
- 1. 子育てタスク共有カレンダー  9de84901:7  pending
+ 1. Shared Bus Rides via Community Loan  en-1:0  pending
+    A community-based loan system allows neighbors to borrow a bus for shared trips to the nearest town.
+    Who   A farmer in a remote village who needs to travel once a month to sell produce …
+    Cost  The farmer pays in time and effort, by spending an hour every few months helping another neighbor …
+    How   The system reduces the cost of transportation by distributing the burden among the community …
+    est. 0.70 (novelty 0.70, feasibility 0.80, impact 0.60)  similarity to past 0.00
+
+ W. [wildcard] Modular Transit Hubs Built from Recycled Materials  en-1:12  pending
     …
-    誰の　 子育て中の事業主と非子育て層
-    コスト 時間
-    どう　 …
-    推定 0.69（新規性 0.59・実現性 0.70・インパクト 0.80）  過去案との類似 0.22
 
- W. [ワイルドカード] 互い天候緩衡貯蓄サークル  9de84901:2  pending
-    …
-
-次の一手:
-  node src/cli.ts triage --run-id 9de84901    # 選出案を仕分ける
-  node src/cli.ts report --run-id 9de84901    # HTML で見る
+Next steps:
+  node src/cli.ts triage --run-id en-1    # triage the selected ideas
+  node src/cli.ts report --run-id en-1    # view as HTML
 ```
 
-Human-readable output uses Japanese labels because the ideas themselves are Japanese. Scores are estimates by the scoring model. With the local qwen3:8b on a GPU like an RTX 4070 Ti, a run takes about a minute; free cloud models can take several minutes. Progress is printed to standard error; in a terminal it shows the step number and elapsed time, for example `[3/5 生成] … (1:42)`.
+The harness works in English: prompts, axes, seeds, and output are all English. Scores are estimates by the scoring model. With the local qwen3:14b on a GPU like an RTX 4070 Ti, a run takes about a minute and a half (about 30 seconds of that is the constraint check); free cloud models can take several minutes. Progress is printed to standard error; in a terminal it shows the step number and elapsed time, for example `[3/5 generate] … (1:42)`.
 
 ### Idea IDs
 
@@ -197,11 +197,12 @@ Frequently changed settings:
 
 | Setting | Default | Description |
 |---|---:|---|
-| `generator_models` | `ollama/qwen3:8b` | Model IDs (`provider/model`) used for generation. `ollama/<name>` calls the local ollama; other IDs go through pi. Multiple models enable mixed-model generation. |
+| `generator_models` | `ollama/qwen3:14b` | Model IDs (`provider/model`) used for generation. `ollama/<name>` calls the local ollama; other IDs go through pi. Multiple models enable mixed-model generation. |
 | `temperature` | `0.9` | Values above `1.2` are rejected. Diversity comes from seeds and facets. |
 | `similarity_threshold` | `0.82` | Ideas at or above this similarity to earlier ideas are discarded. The value is tuned for `bge-m3`; other embedders need their own value. |
 | `min_candidates` | `6` | If fewer ideas pass, generate more while avoiding existing ideas. |
 | `selection.top_k` / `wildcards` | `3` / `1` | Number of ideas to keep. |
+| `selection.check_constraint` | `true` | Before scoring, one extra model call (with thinking on ollama) finds ideas that break the constraint axis and rejects them, with the reason. Set to `false` to save that time. |
 | `embedding.provider` | `ollama` | `ollama` detects paraphrases with `embedding.model` (`bge-m3`; pull it first). `hash` needs no model but scores paraphrases below 0.6, so the similarity gate rarely fires; `--mock` always uses it. `openrouter` requires credits. |
 | `ollama.base_url` / `num_ctx` / `think` | `http://127.0.0.1:11434` / `8192` / `false` | Where ollama runs (the `OLLAMA_BASE_URL` environment variable takes precedence), the context length, and whether the model thinks. qwen3 is several times faster with thinking off. |
 

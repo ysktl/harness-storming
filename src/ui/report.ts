@@ -13,8 +13,7 @@ export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ESC[c]!);
 }
 
-const STATUS_JA = { pending: "未レビュー", accepted: "採用", rejected: "不採用" } as const;
-const REJECT_JA = { similarity: "過去案と類似", viability: "成立条件不足", not_selected: "選外" } as const;
+const REJECT_LABEL = { similarity: "similar to past idea", viability: "missing who/cost/how", constraint: "breaks the constraint", not_selected: "not selected" } as const;
 const f2 = (x: number) => x.toFixed(2);
 
 function card(idea: AgentIdea, short: string): string {
@@ -22,25 +21,25 @@ function card(idea: AgentIdea, short: string): string {
   const e = idea.evaluation;
   const s = e.estimated_scores;
   const text = [c.title, c.summary, c.mechanism, c.who, c.cost, c.how, ...c.tags].join(" ").toLowerCase();
-  const reason = e.reject_reason ? `：${REJECT_JA[e.reject_reason]}` : "";
+  const reason = e.reject_reason ? `: ${REJECT_LABEL[e.reject_reason]}` : "";
   const review = (v: "accept" | "reject") => `node src/cli.ts review ${short} ${v} --reason ""`;
   return `<article class="card" data-status="${idea.status}" data-text="${esc(text)}">
   <header>
-    <h3>${e.is_wildcard ? '<span class="badge wild">ワイルドカード</span> ' : ""}${esc(c.title)}</h3>
-    <span class="badge ${idea.status}">${STATUS_JA[idea.status]}${esc(reason)}</span>
+    <h3>${e.is_wildcard ? '<span class="badge wild">wildcard</span> ' : ""}${esc(c.title)}</h3>
+    <span class="badge ${idea.status}">${idea.status}${esc(reason)}</span>
   </header>
   <p>${esc(c.summary)}</p>
   <dl>
-    <dt>誰の</dt><dd>${esc(c.who || "—")}</dd>
-    <dt>コスト</dt><dd>${esc(c.cost || "—")}</dd>
-    <dt>どう</dt><dd>${esc(c.how || "—")}</dd>
-    <dt>仕組み</dt><dd>${esc(c.mechanism || "—")}</dd>
+    <dt>Who</dt><dd>${esc(c.who || "—")}</dd>
+    <dt>Cost</dt><dd>${esc(c.cost || "—")}</dd>
+    <dt>How</dt><dd>${esc(c.how || "—")}</dd>
+    <dt>Mechanism</dt><dd>${esc(c.mechanism || "—")}</dd>
   </dl>
   ${c.tags.length > 0 ? `<p class="tags">${c.tags.map((t) => `<span>${esc(t)}</span>`).join("")}</p>` : ""}
-  <p class="meta">${s ? `推定 ${f2(s.total)}（新規性 ${f2(s.novelty)}・実現性 ${f2(s.feasibility)}・インパクト ${f2(s.impact)}）` : "採点なし"} ・ 過去案との類似 ${f2(e.max_similarity_to_history)} ・ <code>${esc(short)}</code></p>
+  <p class="meta">${s ? `est. ${f2(s.total)} (novelty ${f2(s.novelty)}, feasibility ${f2(s.feasibility)}, impact ${f2(s.impact)})` : "not scored"} · similarity to past ${f2(e.max_similarity_to_history)} · <code>${esc(short)}</code></p>
   <p class="actions">
-    <button type="button" data-copy="${esc(review("accept"))}">accept コマンドをコピー</button>
-    <button type="button" data-copy="${esc(review("reject"))}">reject コマンドをコピー</button>
+    <button type="button" data-copy="${esc(review("accept"))}">Copy accept command</button>
+    <button type="button" data-copy="${esc(review("reject"))}">Copy reject command</button>
   </p>
 </article>`;
 }
@@ -50,19 +49,19 @@ function runSection(run: RunRecord, short: (id: string) => string): string {
   const others = run.ideas.filter((i) => i.reject_reason !== null).map((i) => toAgentIdea(run.run_id, i));
   const f = run.facets;
   const cond = [
-    ...(run.constraints && run.constraints.length > 0 ? [`<dt>必須条件</dt><dd>${esc(run.constraints.join(" / "))}</dd>`] : []),
-    ...(run.audience ? [`<dt>想定利用者</dt><dd>${esc(run.audience)}</dd>`] : []),
+    ...(run.constraints && run.constraints.length > 0 ? [`<dt>Requirements</dt><dd>${esc(run.constraints.join(" / "))}</dd>`] : []),
+    ...(run.audience ? [`<dt>Audience</dt><dd>${esc(run.audience)}</dd>`] : []),
   ].join("");
   return `<section class="run">
   <h2>run <code>${esc(short(run.run_id))}</code> <small>${esc(formatTime(run.ts))}</small></h2>
   <dl class="run-meta">
-    <dt>テーマ</dt><dd>${esc(run.theme ?? "なし")}</dd>${cond}
-    <dt>シード</dt><dd>${run.seeds.map((s) => `[${esc(s.source)}] ${esc(s.text)}`).join("<br>")}</dd>
-    <dt>発散軸</dt><dd>対象 ${esc(f.target)} / 介入 ${esc(f.intervention)} / 制約 ${esc(f.constraint)} / 思考 ${esc(f.operator)}</dd>
-    <dt>件数</dt><dd>生成 ${run.ideas.length} → 選出 ${selected.length}</dd>
+    <dt>Theme</dt><dd>${esc(run.theme ?? "none")}</dd>${cond}
+    <dt>Seeds</dt><dd>${run.seeds.map((s) => `[${esc(s.source)}] ${esc(s.text)}`).join("<br>")}</dd>
+    <dt>Axes</dt><dd>target ${esc(f.target)} / intervention ${esc(f.intervention)} / constraint ${esc(f.constraint)} / operator ${esc(f.operator)}</dd>
+    <dt>Counts</dt><dd>generated ${run.ideas.length} → selected ${selected.length}</dd>
   </dl>
-  <div class="cards">${selected.map((i) => card(i, short(i.idea_id))).join("\n") || "<p>選出された案はありません。</p>"}</div>
-  ${others.length > 0 ? `<details><summary>棄却された候補 ${others.length} 件</summary><div class="cards">${others.map((i) => card(i, short(i.idea_id))).join("\n")}</div></details>` : ""}
+  <div class="cards">${selected.map((i) => card(i, short(i.idea_id))).join("\n") || "<p>No ideas were selected.</p>"}</div>
+  ${others.length > 0 ? `<details><summary>${others.length} rejected candidates</summary><div class="cards">${others.map((i) => card(i, short(i.idea_id))).join("\n")}</div></details>` : ""}
 </section>`;
 }
 
@@ -71,7 +70,7 @@ const STYLE = `
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111317;--fg:#e6e8eb;--muted:#9aa3ad;--card:#1a1d23;--line:#30353d;--accent:#6ea8fe;--pending:#d4a72c;--accepted:#3fb950;--rejected:#f47067;--wild:#bc8cff;color-scheme:dark}}
 :root[data-theme="dark"]{--bg:#111317;--fg:#e6e8eb;--muted:#9aa3ad;--card:#1a1d23;--line:#30353d;--accent:#6ea8fe;--pending:#d4a72c;--accepted:#3fb950;--rejected:#f47067;--wild:#bc8cff;color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,sans-serif}
 main{max-width:1100px;margin:0 auto;padding:24px 16px 64px}
 h1{font-size:1.4rem;margin:0 0 4px}h2{font-size:1.1rem;margin:32px 0 8px}h2 small{color:var(--muted);font-weight:normal}
 h3{font-size:1rem;margin:0}
@@ -103,10 +102,10 @@ const SCRIPT = `
 const q=document.getElementById("q"),boxes=[...document.querySelectorAll("[data-filter-status]")];
 function apply(){const terms=q.value.toLowerCase().split(/\\s+/).filter(Boolean);const on=new Set(boxes.filter(b=>b.checked).map(b=>b.dataset.filterStatus));
 let shown=0;for(const c of document.querySelectorAll(".card")){const ok=on.has(c.dataset.status)&&terms.every(t=>c.dataset.text.includes(t));c.classList.toggle("hidden",!ok);if(ok)shown++}
-document.getElementById("count").textContent=shown+" 件表示"}
+document.getElementById("count").textContent=shown+" shown"}
 q.addEventListener("input",apply);boxes.forEach(b=>b.addEventListener("change",apply));
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-copy]");if(!b)return;const old=b.textContent;
-try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent="コピーしました"}catch{window.prompt("コピーしてください",b.dataset.copy)}setTimeout(()=>b.textContent=old,1500)});
+try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent="Copied"}catch{window.prompt("Copy this command",b.dataset.copy)}setTimeout(()=>b.textContent=old,1500)});
 apply();
 `;
 
@@ -120,9 +119,9 @@ export function buildReport(store: HistoryStore, opts: { run?: string; now?: Dat
     runs = run ? [run] : [];
   }
   const ideas = runs.reduce((n, r) => n + r.ideas.length, 0);
-  const title = runs.length === 1 ? `ブレスト結果 run ${short(runs[0]!.run_id)}` : "ブレスト結果";
+  const title = runs.length === 1 ? `Brainstorm results run ${short(runs[0]!.run_id)}` : "Brainstorm results";
   const html = `<!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -132,15 +131,15 @@ export function buildReport(store: HistoryStore, opts: { run?: string; now?: Dat
 <body>
 <main>
 <h1>${esc(title)}</h1>
-<p class="lead">${runs.length} run・${ideas} 件 ・ ${esc(formatTime((opts.now ?? new Date()).toISOString()))} 作成。スコアは採点モデルによる推定値です。</p>
+<p class="lead">${runs.length} runs · ${ideas} ideas · generated ${esc(formatTime((opts.now ?? new Date()).toISOString()))}. Scores are estimates by the scoring model.</p>
 <div class="filters" role="search">
-  <input id="q" type="search" placeholder="キーワードで絞り込む" aria-label="キーワードで絞り込む">
-  <label><input type="checkbox" data-filter-status="pending" checked> 未レビュー</label>
-  <label><input type="checkbox" data-filter-status="accepted" checked> 採用</label>
-  <label><input type="checkbox" data-filter-status="rejected" checked> 不採用</label>
+  <input id="q" type="search" placeholder="Filter by keyword" aria-label="Filter by keyword">
+  <label><input type="checkbox" data-filter-status="pending" checked> pending</label>
+  <label><input type="checkbox" data-filter-status="accepted" checked> accepted</label>
+  <label><input type="checkbox" data-filter-status="rejected" checked> rejected</label>
   <span id="count" aria-live="polite"></span>
 </div>
-${runs.map((r) => runSection(r, short)).join("\n") || "<p>履歴がありません。</p>"}
+${runs.map((r) => runSection(r, short)).join("\n") || "<p>No history yet.</p>"}
 </main>
 <script>${SCRIPT}</script>
 </body>

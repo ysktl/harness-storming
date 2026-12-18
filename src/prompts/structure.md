@@ -1,21 +1,21 @@
 <!-- step: structure -->
 # system
-あなたは自由記述のアイデア群を正確に構造化する編集者です。内容を足したり盛ったりせず、書かれていることだけを抽出します。出力は JSON のみです。
+You are an editor who structures free-text ideas precisely. You add nothing and embellish nothing; you extract only what is written. Output JSON only. Write in English.
 
 # user
-次のアイデア群を JSON 配列に変換してください。各要素は次のキーを持つオブジェクトです。
+Convert the ideas below into a JSON array. Each element is an object with these keys:
 
-- "title": 15 字程度の短い名前
-- "summary": 1〜2 文の要約
-- "mechanism": なぜ効くのか（仕組み）
-- "who": 「誰の:」の行の内容
-- "cost": 「どのコスト:」の行の内容
-- "how": 「どう:」の行の内容
-- "tags": 型を表す短いタグ 2〜4 個（例: "共同購入", "物理インフラ", "制度設計"）
+- "title": a short name of about 3-8 words
+- "summary": a 1-2 sentence summary
+- "mechanism": why it works (the mechanism)
+- "who": the content of the "Who:" line
+- "cost": the content of the "Cost:" line
+- "how": the content of the "How:" line
+- "tags": 2-4 short tags naming the type (for example "group buying", "physical infrastructure", "policy design")
 
-who / cost / how は、元の文章のラベル行をそのまま写してください。言い換え・要約・補完をしないこと。
-ラベル行が無い、空、または「時間」「心理的コスト」のように分類名だけの場合は、その値を空文字にしてください（本文から推測して埋めない）。
-JSON 配列以外は出力しないでください。
+Copy who / cost / how verbatim from the labeled lines of the original text. Do not paraphrase, summarize, or fill them in.
+If a label line is missing, empty, or only a category name such as "time" or "psychological cost", set that value to an empty string (do not infer it from the body).
+Output nothing but the JSON array.
 
-## アイデア群
+## Ideas
 {{free_text}}

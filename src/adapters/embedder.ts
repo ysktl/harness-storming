@@ -20,8 +20,9 @@ export function l2normalize(v: number[]): number[] {
 }
 
 /**
- * 外部 API 不要の埋め込み。文字 2/3-gram を符号付きハッシュで dims 次元に落とす。
+ * 外部 API 不要の埋め込み。英単語の 1-gram と 2-gram を符号付きハッシュで dims 次元に落とす。
  * 意味的類似は捉えないが、言い換えの少ない重複や表層的な近さは検出できる。
+ * （文字 n-gram は英語では "the"・"ing" のような共通の綴りが支配し、無関係な文どうしでも似てしまう。）
  */
 export class HashEmbedder implements Embedder {
   readonly id: string;
@@ -29,20 +30,18 @@ export class HashEmbedder implements Embedder {
 
   constructor(dims = 512) {
     this.dims = dims;
-    this.id = `hash-ngram-${dims}`;
+    this.id = `hash-words-${dims}`;
   }
 
   embedOne(text: string): number[] {
     const v = new Array<number>(this.dims).fill(0);
-    const chars = [...normalizeText(text)];
-    for (const n of [2, 3]) {
-      for (let i = 0; i + n <= chars.length; i++) {
-        const gram = chars.slice(i, i + n).join("");
-        if (gram.includes(" ") && n === 2) continue;
-        const h = fnv1a(gram);
-        v[h % this.dims]! += h & 0x80000000 ? -1 : 1;
-      }
-    }
+    const add = (feature: string) => {
+      const h = fnv1a(feature);
+      v[h % this.dims]! += h & 0x80000000 ? -1 : 1;
+    };
+    const words = normalizeText(text).split(" ").filter(Boolean);
+    for (const w of words) add(`w:${w}`);
+    for (let i = 0; i + 1 < words.length; i++) add(`b:${words[i]} ${words[i + 1]}`);
     return l2normalize(v);
   }
 

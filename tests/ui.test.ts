@@ -44,20 +44,20 @@ test("the shortener keeps at least 8 characters and grows until runs are disting
 
 test("run, search and detail output show estimates, short ids and next steps; color only when asked", async () => {
   const deps = mockDeps();
-  const run = await brainstorm({ run_id: "fmt-run-long-id", constraints: ["夜間のみ"] }, deps, ADMIN);
+  const run = await brainstorm({ run_id: "fmt-run-long-id", constraints: ["nights only"] }, deps, ADMIN);
   const o = plain(["fmt-run-long-id"]);
   const text = formatRun(run, o);
-  assert.match(text, /必須条件 {2}夜間のみ/);
-  assert.match(text, /推定 \d\.\d\d（新規性/);
-  assert.match(text, /次の一手:\n {2}node src\/cli\.ts triage --run-id fmt-run-/);
+  assert.match(text, /requirements {2}nights only/);
+  assert.match(text, /est\. \d\.\d\d \(novelty/);
+  assert.match(text, /Next steps:\n {2}node src\/cli\.ts triage --run-id fmt-run-/);
   assert.ok(!text.includes("\x1b["));
   assert.ok(formatRun(run, { ...o, paint: makePaint(true) }).includes("\x1b["));
   assert.match(formatRun(run, { ...o, surface: "pi" }), /\/brainstorm-triage fmt-run-/);
 
   const search = formatSearch(searchIdeas({ limit: 2 }, deps.store), o);
-  assert.match(search, /件中 2 件\)  続き: --cursor/);
+  assert.match(search, /\(2 of \d+\)  more: --cursor/);
   const detail = formatDetail(getIdea({ idea_id: run.selected[0]!.idea_id }, deps.store), o);
-  assert.match(detail, /発散軸 {4}対象/);
+  assert.match(detail, /axes {10}target/);
   assert.match(detail, /review fmt-run-[^ ]+ accept/);
 });
 
@@ -66,24 +66,24 @@ test("triage records decisions as they are made and stops on quit or end of inpu
   const run = await brainstorm({ run_id: "tri" }, deps, ADMIN);
   assert.ok(run.selected.length >= 3);
 
-  const script: Decision[] = [{ action: "accept", reason: "試しやすい" }, { action: "reject" }, { action: "quit" }];
+  const script: Decision[] = [{ action: "accept", reason: "easy to try" }, { action: "reject" }, { action: "quit" }];
   const summary = await triage(deps.store, { run: "tri" }, async () => script.shift()!, ADMIN);
   assert.deepEqual(summary, { total: run.selected.length, accepted: 1, rejected: 1, skipped: 0, remaining: run.selected.length - 2 });
   const pending = await triage(deps.store, { run: "latest" }, async () => ({ action: "quit" }), ADMIN);
   assert.equal(pending.total, run.selected.length - 2, "decided ideas are no longer pending");
 
   // 端末入力: d で詳細、不正なキーで再入力、a と理由、EOF で終了
-  const lines = ["d", "x", "a", "安い", null];
+  const lines = ["d", "x", "a", "cheap", null];
   const out: string[] = [];
   const decide = terminalDecider(async () => lines.shift() ?? null, (t) => out.push(t), plain(["tri"]));
   const s2 = await triage(deps.store, { run: "tri" }, decide, ADMIN);
   assert.equal(s2.accepted, 1);
   assert.equal(s2.remaining, s2.total - 1);
-  assert.ok(out.some((t) => t.includes("発散軸")), "detail was printed");
+  assert.ok(out.some((t) => t.includes("axes")), "detail was printed");
   assert.ok(out.some((t) => t.includes("a / r / s / d / q")), "invalid key was explained");
   const reviewed = deps.store.loadRuns()[0]!.ideas.filter((i) => i.status === "accepted");
   assert.equal(reviewed.length, 2);
-  assert.ok(reviewed.some((i) => deps.store.loadReviews(i.idea_id).some((r) => r.reason === "安い")));
+  assert.ok(reviewed.some((i) => deps.store.loadReviews(i.idea_id).some((r) => r.reason === "cheap")));
 });
 
 test("the HTML report escapes model output and contains filters and copy commands", async () => {
@@ -112,7 +112,7 @@ test("progress shows step numbers and elapsed time only in pretty mode", () => {
   t = 102_000;
   pretty("gate", "model 15 ideas, 13 passed");
   progressPrinter((l) => lines.push(l), false)("gate", "model 15 ideas, 13 passed");
-  assert.deepEqual(lines, ["[3/5 生成] model 15 ideas, 13 passed  (1:42)\n", "[gate] model 15 ideas, 13 passed\n"]);
+  assert.deepEqual(lines, ["[3/5 generate] model 15 ideas, 13 passed  (1:42)\n", "[gate] model 15 ideas, 13 passed\n"]);
 });
 
 test("a heartbeat line appears when progress goes quiet, and stops with stop()", async () => {
@@ -134,17 +134,17 @@ test("CLI brief, triage from stdin and report work end to end", () => {
   const cli = (args: string[], input?: string) => spawnSync(process.execPath, [join(ROOT, "src/cli.ts"), ...args, "--data", data], { encoding: "utf8", ...(input !== undefined ? { input } : {}) });
 
   const brief = join(data, "brief.yaml");
-  writeFileSync(brief, "theme: 地方の移動\nconstraints:\n  - スマホ不要\naudience: 高齢者\n");
-  const run = cli(["run", "--mock", "--offline", "--brief", brief, "--constraint", "夜間", "--audience", "学生", "--json"]);
+  writeFileSync(brief, "theme: getting around in rural areas\nconstraints:\n  - no smartphone needed\naudience: older people\n");
+  const run = cli(["run", "--mock", "--offline", "--brief", brief, "--constraint", "at night", "--audience", "students", "--json"]);
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout).request, { theme: "地方の移動", constraints: ["スマホ不要", "夜間"], audience: "学生" });
+  assert.deepEqual(JSON.parse(run.stdout).request, { theme: "getting around in rural areas", constraints: ["no smartphone needed", "at night"], audience: "students" });
 
   writeFileSync(brief, "theme: x\ngoals: [y]\n");
   const bad = cli(["run", "--mock", "--offline", "--brief", brief, "--json"]);
   assert.equal(bad.status, 2);
   assert.equal(JSON.parse(bad.stdout).error.code, "unsupported_option");
 
-  const tri = cli(["triage", "--run-id", "latest"], "a\n良い\ns\n");
+  const tri = cli(["triage", "--run-id", "latest"], "a\ngood\ns\n");
   assert.equal(tri.status, 0, tri.stderr);
   assert.match(tri.stdout, /accept 1 \/ reject 0 \/ skip 1/);
 

@@ -69,9 +69,9 @@ node src/cli.ts triage --run-id latest # 直近の run だけ
 1 件ずつカードを表示し、1 キーで判断を受け付ける。
 
 ```text
-[2/4] 9de84901:12  歩荷×合図の色だけで状13            推定 0.75
-  「歩荷」を手がかりに…
-  誰の: 山間集落の高齢者 / どのコスト: 移動時間 / どう: 合図の色だけで状態を伝える
+[2/4] en-1:0  Shared Bus Rides via Community Loan      est. 0.70
+  A community-based loan system allows neighbors to borrow a bus …
+  Who: A farmer in a remote village … / Cost: an hour every few months … / How: …
   (a)ccept  (r)eject  (s)kip  (d)etail  (q)uit >
 ```
 
@@ -86,26 +86,26 @@ node src/cli.ts triage --run-id latest # 直近の run だけ
 `run`・`show`・`search` の人間向け出力（`--json` なし）を、カード形式に揃える。
 
 ```text
-run 9de84901  2026-12-18 18:29   テーマ: なし
-  シード    [dictionary] 歩荷 | [statistics] 日本の 65 歳以上人口は総人口の約 3 割
-  発散軸    対象 … / 介入 … / 制約 … / 思考 …
-  生成 15 件 → 類似で棄却 0 / 成立条件不足 2 / 選出 4
+run en-1  2026-12-19 01:37   theme: public transit in rural areas
+  seeds         [rss:news-bbc-world] … | [structured-tuple] region=remote island / …
+  axes          target … / intervention … / constraint … / operator …
+  generated 15 → rejected as similar 0 / missing who/cost/how 0 / selected 4
 
- 1. 歩荷×合図の色だけで状13                         9de84901:12
-    「歩荷」を手がかりに…
-    誰の  山間集落の高齢者
-    コスト 移動時間
-    どう  合図の色だけで状態を伝える
-    推定 0.75（新規性 0.71・実現性 0.80・インパクト 0.75）  過去案との類似 0.22
+ 1. Shared Bus Rides via Community Loan  en-1:0  pending
+    A community-based loan system allows neighbors to borrow a bus for shared trips …
+    Who   A farmer in a remote village who needs to travel once a month …
+    Cost  The farmer pays in time and effort …
+    How   The system reduces the cost of transportation by distributing the burden …
+    est. 0.70 (novelty 0.70, feasibility 0.80, impact 0.60)  similarity to past 0.00
 
- W. [ワイルドカード] …
+ W. [wildcard] …
 
-次の一手:
-  node src/cli.ts triage --run-id 9de84901    # 選出案を仕分ける
-  node src/cli.ts report --run-id 9de84901    # HTML で見る
+Next steps:
+  node src/cli.ts triage --run-id en-1    # triage the selected ideas
+  node src/cli.ts report --run-id en-1    # view as HTML
 ```
 
-- ラベルは日本語に統一する（案の本文が日本語のため）。CLI の `--help` は英語のままにする。
+- 表示は英語に統一する。当初は案の本文に合わせて日本語のラベルにしたが、2026-12-19 にハーネスの入出力をすべて英語にした（[S13](security-throughput-plan.md#s13-英語への統一と-qwen314b-への切り替え2026-12-19)）。
 - 色を使えるときは、状態（pending・accepted・rejected）とワイルドカードに色を付ける。
 
 ### H4. HTML レポート（`report`）
@@ -161,7 +161,7 @@ node src/cli.ts run --brief briefs/elderly-transport.yaml
 
 - 常駐する Web サーバーと、ブラウザからの採否記録。書き込みを伴う HTTP 面は認証と同時書き込みの設計が必要になる。HTML レポートで足りないと分かってから検討する。
 - TUI のフルスクリーン画面。仕分けモードで足りるか、使ってみてから判断する。
-- 表示言語の切り替え。現状の利用者と案の本文は日本語である。
+- 表示言語の切り替え。ハーネスの入出力は英語に統一している。
 
 ## 実装順と完了条件
 

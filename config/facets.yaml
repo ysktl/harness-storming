@@ -1,40 +1,40 @@
-# 発散軸の定義。各軸は独立に重み付き抽選される（空間分割層）。
-# weight は事前重み。実効重みは data/facet_stats.json のバンディット統計で補正される。
+# Divergence axes. Each axis is drawn independently by weight (space partitioning layer).
+# weight is the prior. The effective weight is adjusted by the bandit statistics in data/facet_stats.json.
 target:
-  - { value: "極端なエッジケースの利用者（災害直後の被災者）", weight: 1 }
-  - { value: "サービスを一度も使ったことがない非利用者", weight: 1.2 }
-  - { value: "途中で離脱した元利用者", weight: 1 }
-  - { value: "意思決定はするが自分では使わない購買担当者", weight: 1 }
-  - { value: "後期高齢の一人暮らし", weight: 1 }
-  - { value: "副業で小規模に事業を回す個人", weight: 1 }
-  - { value: "多言語環境で暮らす移住者", weight: 1 }
-  - { value: "夜勤シフトで働く人", weight: 0.8 }
-  - { value: "子ども（12 歳未満）とその保護者", weight: 0.8 }
-  - { value: "地方自治体の窓口職員", weight: 1 }
+  - { value: "users at an extreme edge case (disaster victims right after a disaster)", weight: 1 }
+  - { value: "non-users who have never used the service", weight: 1.2 }
+  - { value: "former users who dropped out partway", weight: 1 }
+  - { value: "purchasers who decide but never use it themselves", weight: 1 }
+  - { value: "people aged 75+ living alone", weight: 1 }
+  - { value: "individuals running a small side business", weight: 1 }
+  - { value: "immigrants living in a multilingual environment", weight: 1 }
+  - { value: "night-shift workers", weight: 0.8 }
+  - { value: "children under 12 and their caregivers", weight: 0.8 }
+  - { value: "front-desk staff at a local government office", weight: 1 }
 intervention:
-  - { value: "事前防止（問題が起きる前に止める）", weight: 1 }
-  - { value: "事後精算（起きた後に安く清算する）", weight: 1 }
-  - { value: "摩擦をあえて追加する", weight: 1 }
-  - { value: "共有・相互扶助に置き換える", weight: 1 }
-  - { value: "デフォルト設定を変える", weight: 1 }
-  - { value: "可視化して比較可能にする", weight: 0.8 }
-  - { value: "責任の所在を移す", weight: 0.8 }
-  - { value: "インセンティブを逆向きにする", weight: 0.8 }
+  - { value: "prevention (stop the problem before it happens)", weight: 1 }
+  - { value: "settlement after the fact (settle cheaply once it has happened)", weight: 1 }
+  - { value: "deliberately add friction", weight: 1 }
+  - { value: "replace with sharing or mutual aid", weight: 1 }
+  - { value: "change the default", weight: 1 }
+  - { value: "make it visible and comparable", weight: 0.8 }
+  - { value: "shift who is responsible", weight: 0.8 }
+  - { value: "reverse the incentive", weight: 0.8 }
 constraint:
-  - { value: "オフライン前提（通信なし）", weight: 1 }
-  - { value: "導入・運用コストゼロ", weight: 1 }
-  - { value: "関連法が改正された後の世界", weight: 1 }
-  - { value: "スマートフォンを使わない", weight: 1 }
-  - { value: "1 日で試作できる規模", weight: 1 }
-  - { value: "個人データを一切保持しない", weight: 1 }
-  - { value: "人口 5,000 人未満の地域", weight: 0.8 }
-  - { value: "電力供給が 1 日 4 時間だけ", weight: 0.6 }
+  - { value: "offline only (no network connection)", weight: 1 }
+  - { value: "zero cost to build and run", weight: 1 }
+  - { value: "a world after the relevant law has been amended", weight: 1 }
+  - { value: "no smartphones", weight: 1 }
+  - { value: "small enough to prototype in one day", weight: 1 }
+  - { value: "keeps no personal data at all", weight: 1 }
+  - { value: "a community of fewer than 5,000 people", weight: 0.8 }
+  - { value: "electricity for only 4 hours a day", weight: 0.6 }
 operator:
-  - { value: "反転（前提や主客を逆にする）", weight: 1 }
-  - { value: "除去（中核と思われる要素を取り除く）", weight: 1 }
-  - { value: "異分野転用（他業界の仕組みを持ち込む）", weight: 1.2 }
-  - { value: "時間圧縮（年単位の過程を数分に縮める）", weight: 1 }
-  - { value: "時間伸長（一瞬の体験を長期の関係にする）", weight: 0.8 }
-  - { value: "分割（一体のものを分けて別々に提供する）", weight: 1 }
-  - { value: "結合（無関係な 2 つの営みを束ねる）", weight: 1 }
-  - { value: "スケール反転（巨大なものを個人規模に、個人のものを社会規模に）", weight: 0.8 }
+  - { value: "inversion (reverse a premise, or who acts on whom)", weight: 1 }
+  - { value: "removal (take away the element thought to be essential)", weight: 1 }
+  - { value: "cross-domain transfer (borrow a mechanism from another industry)", weight: 1.2 }
+  - { value: "time compression (shrink a process of years into minutes)", weight: 1 }
+  - { value: "time stretching (turn a moment into a long-term relationship)", weight: 0.8 }
+  - { value: "splitting (separate a single thing and offer the parts separately)", weight: 1 }
+  - { value: "combining (bundle two unrelated activities)", weight: 1 }
+  - { value: "scale inversion (make the huge personal, and the personal society-wide)", weight: 0.8 }

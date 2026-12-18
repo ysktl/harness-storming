@@ -189,6 +189,7 @@ export function parseHarness(raw: unknown, file = "harness.yaml"): HarnessConfig
         impact: num(file, "selection.weights.impact", weights.impact, 0),
       },
       skip_scoring_when_all_selected: bool(file, "selection.skip_scoring_when_all_selected", selection.skip_scoring_when_all_selected ?? true),
+      check_constraint: bool(file, "selection.check_constraint", selection.check_constraint ?? true),
     },
     embedding: {
       provider: provider as EmbeddingProvider,

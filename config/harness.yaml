@@ -1,69 +1,71 @@
-# ハーネス全体設定
-# モデル ID は provider/model。ollama/<名前> はローカルの ollama を直接呼ぶ（pi を通さない）。
-# それ以外（openrouter/... など）は pi 経由で呼ぶ。例: openrouter/nvidia/nemotron-3.5-lightning:free
-generator_models:              # 異種モデル生成。pull 済みのモデルを並べる（ollama list）
-  - ollama/qwen3:8b
-critic_model: ollama/qwen3:8b
-scorer_model: ollama/qwen3:8b
-temperature: 0.9               # 上げすぎない（上限 1.2）。多様性はシードと軸で稼ぐ
+# Harness-wide settings
+# Model IDs are provider/model. ollama/<name> calls the local ollama directly (not through pi).
+# Anything else (openrouter/... etc.) goes through pi. Example: openrouter/nvidia/nemotron-3.5-lightning:free
+# qwen3:14b (about 9.3 GB) fits entirely in 12 GB of VRAM. With 8 GB of VRAM, use qwen3:8b instead.
+generator_models:              # mixed-model generation. List models you have pulled (ollama list)
+  - ollama/qwen3:14b
+critic_model: ollama/qwen3:14b
+scorer_model: ollama/qwen3:14b
+temperature: 0.9               # do not raise too far (max 1.2); get diversity from seeds and axes
 max_tokens: 4000
 ideas_per_model: 15
 llm_retries: 2
 llm_timeout_ms: 180000
 
-similarity_threshold: 0.82     # これ以上似ている案は棄却（Exclusion）。値は埋め込み器ごとに意味が違う（bge-m3 向け）
-history_window: 0              # 0 = 全履歴と比較。N > 0 なら直近 N 件
-min_candidates: 6              # 通過候補がこれ未満なら critic で再発散
+similarity_threshold: 0.82     # reject ideas at least this similar (Exclusion). The meaning depends on the embedder (tuned for bge-m3)
+history_window: 0              # 0 = compare with all history; N > 0 = the latest N ideas
+min_candidates: 6              # re-diverge with the critic when fewer candidates than this pass
 critic_rounds: 1
 
 clusters:
-  threshold: 0.75              # 貪欲リーダー法でクラスタに入れる類似度。bge-m3 は同じテーマの無関係な案どうしでも 0.5〜0.65 になる
-  min_size: 3                  # この件数以上を飽和クラスタとみなす
-  top_m: 5                     # 禁止タグとして渡す飽和クラスタ数
-static_anti_patterns:          # 既知の飽和パターン（常に禁止タグに含める）
-  - SaaS 化
-  - ポイント還元
-  - AI チャットボット化
-  - マッチングアプリ化
+  threshold: 0.75              # similarity for joining a cluster (greedy leader). bge-m3 scores unrelated ideas on one theme at 0.5-0.65
+  min_size: 3                  # clusters this large or larger count as saturated
+  top_m: 5                     # number of saturated clusters passed as banned tags
+static_anti_patterns:          # known saturated patterns (always included in the banned tags)
+  - turn it into a SaaS
+  - loyalty points and cashback
+  - add an AI chatbot
+  - build a matching app
 
 selection:
   top_k: 3
   wildcards: 1
   weights: { novelty: 0.4, feasibility: 0.3, impact: 0.3 }
-  skip_scoring_when_all_selected: true   # 候補が top_k 以下なら採点の呼び出しを省く（推定スコアは付かない）
+  skip_scoring_when_all_selected: true   # skip the scoring call when there are at most top_k candidates (no estimated scores)
+  check_constraint: true       # before scoring, one call (with thinking on ollama) finds and rejects ideas that break the constraint axis
 
-# 類似度ゲートとクラスタの埋め込み。--mock の実行は設定によらず hash を使う（モデルを呼ばない）
-# hash は言い換えを見分けられない（言い換えどうしでも 0.6 未満）ので、実モデルの run ではゲートがほぼ効かない
+# Embeddings for the similarity gate and clusters. --mock runs always use hash (no model calls)
+# hash cannot recognize paraphrases (they score below 0.6), so the gate barely works on real-model runs
 embedding:
   provider: ollama             # ollama | hash | openrouter
-  model: bge-m3                # provider=ollama なら ollama のモデル名（ollama pull bge-m3）、openrouter なら openai/text-embedding-3-small など
-  dims: 512                    # provider=hash の次元
+  model: bge-m3                # for provider=ollama, an ollama model name (ollama pull bge-m3); for openrouter, e.g. openai/text-embedding-3-small
+  dims: 512                    # dimensions for provider=hash
 
 data_dir: data
 
-# ollama/ のモデルの呼び先。環境変数 OLLAMA_BASE_URL が base_url より優先する
+# Where ollama/ models are called. The OLLAMA_BASE_URL environment variable takes precedence over base_url
 ollama:
   base_url: http://127.0.0.1:11434
-  num_ctx: 8192                # 生成プロンプト＋15 案の出力が収まる長さ
-  keep_alive: 10m              # 呼び出しの合間もモデルを載せたままにする
-  think: false                 # qwen3 などの思考を切る（数倍速い）。思考に対応しないモデルだけなら行ごと消す
+  num_ctx: 8192                # fits the generation prompt plus 15 ideas of output
+  keep_alive: 10m              # keep the model loaded between calls
+  think: false                 # turn off thinking for qwen3 and similar (several times faster). Delete the line if no model supports thinking
 
-# モデル自動切替: 429・402・5xx などで失敗したモデルを冷却し、次の候補で呼び直す
-# ローカルの ollama だけなら切替先は空でよい。クラウドへ逃がすなら pi のモデル ID を足す
+# Automatic model switching: cool down a model that failed with 429, 402, 5xx, etc., and retry with the next candidate
+# With only local ollama, no fallback is needed. To fall back to the cloud, add pi model IDs
 routing:
   fallback_models: []
   cooldown_ms: { rate_limited: 60000, exhausted: 3600000, unavailable: 3600000, transient: 15000 }
 
-# 外向きのレート制限。キーは provider（モデル ID の最初の / より前）。default はその他すべて
+# Outbound rate limits. Keys are providers (the model ID before the first /). default covers everything else
 rate_limits:
-  max_wait_ms: 20000           # 枠が空くまでの待ちがこれを超えるなら別モデルへ切り替える
+  max_wait_ms: 20000           # switch to another model if waiting for a slot would take longer than this
   providers:
     default: { rpm: 20, concurrency: 2 }
-    ollama: { rpm: 600, concurrency: 1 }   # GPU 1 枚で 1 本ずつ。並べても ollama 側で順番待ちになる
+    ollama: { rpm: 600, concurrency: 1 }   # one at a time on one GPU; parallel calls just queue in ollama
     openrouter: { rpm: 20, concurrency: 4 }
 
-# loop コマンド（量産）の既定
+# Defaults for the loop command (bulk generation)
 loop:
-  concurrency: 1               # 並行に回す run 数（ローカル 1 モデルなら 1 で十分）
-  max_consecutive_failures: 3  # 連続でこの数だけ run が失敗したら止める
-  max_calls: 300               # 1 回の loop でのモデル呼び出し総数の上限
+  concurrency: 1               # runs in parallel (1 is enough for one local model)
+  max_consecutive_failures: 3  # stop after this many consecutive failed runs
+  max_calls: 300               # maximum total model calls in one loop

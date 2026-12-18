@@ -31,7 +31,7 @@ test("offline sampling never uses rss sources and returns sample_k seeds from di
 });
 
 test("online sampling takes min_live_seeds from rss", async () => {
-  const s = await sampleSeeds(new Rng("on"), seeds, { fetchFeed: async () => ["見出し A", "見出し B"] });
+  const s = await sampleSeeds(new Rng("on"), seeds, { fetchFeed: async () => ["Headline A", "Headline B"] });
   assert.ok(s.filter((x) => x.kind === "rss").length >= seeds.min_live_seeds);
   assert.equal(s.length, seeds.sample_k);
 });
@@ -50,8 +50,8 @@ test("failing feeds fall back to static sources with a warning", async () => {
 });
 
 test("parseFeedTitles reads RSS items and Atom entries, skipping the channel title", () => {
-  const rss = `<rss><channel><title>Feed</title><item><title><![CDATA[一つ目 &amp; 二つ目]]></title></item><item><title>Third &#x3042;</title></item></channel></rss>`;
-  assert.deepEqual(parseFeedTitles(rss), ["一つ目 & 二つ目", "Third あ"]);
+  const rss = `<rss><channel><title>Feed</title><item><title><![CDATA[First &amp; second]]></title></item><item><title>Third &#x2014;</title></item></channel></rss>`;
+  assert.deepEqual(parseFeedTitles(rss), ["First & second", "Third —"]);
   const atom = `<feed><title>F</title><entry><title type="html">Atom item</title></entry></feed>`;
   assert.deepEqual(parseFeedTitles(atom), ["Atom item"]);
 });

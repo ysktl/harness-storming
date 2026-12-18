@@ -60,7 +60,11 @@ export class InFlightIndex {
   }
 }
 
-export type GateResult<T> = { item: T; vector: number[]; maxSimilarity: number; passed: boolean };
+/**
+ * maxSimilarity はゲートの判定に使った値（履歴と、同じバッチで先に通った候補の最大）。
+ * historySimilarity は履歴だけとの最大。同じ run の中の順番に左右されないので、新規性の計算にはこちらを使う。
+ */
+export type GateResult<T> = { item: T; vector: number[]; maxSimilarity: number; historySimilarity: number; passed: boolean };
 
 /**
  * 類似度ゲート。履歴索引と、このバッチで既に通過した候補の両方に対して比較し、
@@ -74,10 +78,11 @@ export function gate<T>(
 ): GateResult<T>[] {
   const accepted: (readonly number[])[] = [...alreadyAccepted];
   return items.map(({ item, vector }) => {
-    const sim = Math.max(maxSimilarity(vector, historyIndex), maxSimilarity(vector, accepted));
+    const historySimilarity = maxSimilarity(vector, historyIndex);
+    const sim = Math.max(historySimilarity, maxSimilarity(vector, accepted));
     const passed = sim < threshold;
     if (passed) accepted.push(vector);
-    return { item, vector, maxSimilarity: sim, passed };
+    return { item, vector, maxSimilarity: sim, historySimilarity, passed };
   });
 }
 
@@ -142,5 +147,5 @@ function clusterLabel(leader: ClusterInput, members: readonly ClusterInput[]): s
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 3)
     .map(([t]) => t);
-  return topTags.length > 0 ? `${leader.title}（${topTags.join("・")}）` : leader.title;
+  return topTags.length > 0 ? `${leader.title} (${topTags.join(", ")})` : leader.title;
 }

@@ -82,7 +82,7 @@ export class OllamaLlm implements LlmClient {
       ],
       options: { temperature: options.temperature, num_predict: options.maxTokens, num_ctx: this.settings.num_ctx },
       keep_alive: this.settings.keep_alive,
-      ...(this.settings.think !== null ? { think: this.settings.think } : {}),
+      ...(this.settings.think !== null ? { think: options.think ?? this.settings.think } : {}),
     };
     let res: { message?: { content?: unknown } };
     try {
