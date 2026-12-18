@@ -115,9 +115,25 @@ node src/cli.ts report --out ideas.html      # 出力先を指定
 
 `search` は既定で `pending` と `accepted` の案だけを返します。棄却された候補も見るときは `--status rejected` を加えます。
 
+### 量産する（`loop`）
+
+ブレストは質より量なので、`loop` で run を続けて回します。複数の run を並行に回し、最初に当たった停止条件で止まります。
+
+```bash
+node src/cli.ts loop --runs 50 --concurrency 3          # 50 run を 3 並行で
+node src/cli.ts loop --duration 30m --max-calls 400     # 30 分か 400 回のモデル呼び出しで止める
+node src/cli.ts loop --runs 20 --theme "地域交通" --mock --offline
+```
+
+- 実行中の run どうしでも反発がかかるので、並行に回しても同じ案は選ばれません。
+- 1 run の中でも、生成モデルを並列に呼びます。
+- 停止条件は `--runs`、`--duration`、呼び出し予算（`--max-calls`、既定は `loop.max_calls`）、run の連続失敗（`loop.max_consecutive_failures`）、1 時間あたりの run 数の上限です。Ctrl-C を 1 回押すと新しい run を始めなくなり、もう 1 回押すと実行中の run も中断します。
+- run の名前は `<loop_id>-001`、`<loop_id>-002` … です。結果はいつもどおり `triage` と `report` で仕分けます。
+- `loop` には `loop` 権限が要ります（既定では `admin` だけ）。エージェントのツールにはありません。
+
 ### `--json` でスクリプトから使う
 
-`run`・`search`・`show`・`review` は `--json` を受け付けます。このとき標準出力には JSON が 1 つだけ出て、進行状況は標準エラーに出ます。JSON には版付きの `schema`（`brainstorm.run.v1`・`brainstorm.search.v1`・`brainstorm.idea.v1`・`brainstorm.review.v1`）が入ります。失敗時は `brainstorm.error.v1` を出します。
+`run`・`loop`・`search`・`show`・`review` は `--json` を受け付けます。このとき標準出力には JSON が 1 つだけ出て、進行状況は標準エラーに出ます。JSON には版付きの `schema`（`brainstorm.run.v1`・`brainstorm.loop.v1`・`brainstorm.search.v1`・`brainstorm.idea.v1`・`brainstorm.review.v1`）が入ります。失敗時は `brainstorm.error.v1` を出します。
 
 ```json
 { "schema": "brainstorm.error.v1", "error": { "code": "not_found", "message": "unknown idea_id: nope:0 …", "field": "idea_id" } }
@@ -129,6 +145,7 @@ node src/cli.ts report --out ideas.html      # 出力先を指定
 | 1 | 実行の失敗・キャンセル | `run_failed`, `aborted` |
 | 2 | 入力の誤り、またはこの版で扱えない条件 | `invalid_input`, `unsupported_option` |
 | 3 | 存在しない ID、または別条件での `run_id` の再利用 | `not_found`, `run_id_conflict` |
+| 4 | `config/rbac.yaml` で許可されていない、または 1 時間あたりの run 数の上限に達した | `forbidden`, `quota_exceeded` |
 
 出力のスコアは採点モデルによる推定値で、測定値ではありません。
 
@@ -165,13 +182,14 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 
 ## 設定
 
-設定は `config/` の 3 ファイルです。読み込み時に検証され、誤りがあればファイル名と項目名つきで止まります。
+設定は `config/` の 4 ファイルです。読み込み時に検証され、誤りがあればファイル名と項目名つきで止まります。
 
 | ファイル | 内容 |
 |---|---|
 | `config/harness.yaml` | 生成・批評・採点に使うモデル、temperature、類似度閾値、選出数、埋め込み方式 |
 | `config/facets.yaml` | 4 つの発散軸の候補と事前重み |
 | `config/seeds.yaml` | 外部シードのソース（`list` / `tuple` / `rss`）と重み |
+| `config/rbac.yaml` | 役割、principal、1 時間あたりの run 数の上限 |
 
 よく変える項目:
 
@@ -184,7 +202,42 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 | `selection.top_k` / `wildcards` | 3 / 1 | 残す案の数 |
 | `embedding.provider` | `hash` | `hash`（ローカル、API 不要）または `openrouter`（意味的な類似を検出、クレジットが必要） |
 
+| `routing.fallback_models` | 無料モデル 2 つ | モデルが失敗したときや冷却中に、順に試すモデル |
+| `rate_limits.providers` | `openrouter`: 毎分 20 回・同時 4 | provider ごとの外向き呼び出しの上限 |
+| `loop.concurrency` / `max_calls` | `2` / `300` | `loop` の既定値 |
+
 モデル ID は `pi --list-models <検索語>` で確認できます。
+
+## セキュリティと権限
+
+設計は [`docs/security-throughput-plan.md`](docs/security-throughput-plan.md) にあります。
+
+**モデルの自動切替。** モデルの呼び出しが 429（レート制限）、402（残高不足）、404（モデルが無い）、5xx やタイムアウトで失敗すると、そのモデルをしばらく冷却し（`routing.cooldown_ms`、またはサーバーの `retry-after`）、`routing.fallback_models` の次のモデルで呼び直します。案には実際に応答したモデルが記録され、失敗は run の警告に残ります。それ以外の失敗では、別のモデルで呼び直しません。
+
+**レート制限。** provider ごとに、呼び出しを毎分 `rpm` 回、同時に `concurrency` 個までに抑えます。枠が空くまでの待ちが `rate_limits.max_wait_ms` を超えるなら、待たずに別のモデルへ切り替えます。`loop` では呼び出し予算で総数も抑えます。
+
+**役割（RBAC）。** `config/rbac.yaml` で principal を役割に、役割を権限に対応づけます。
+
+| 権限 | できること |
+|---|---|
+| `read` | `search`・`show`・`history`・`clusters`、ツール `search_ideas`・`get_idea` |
+| `report` | `report` |
+| `review` | `review`・`triage`、ツール `review_idea` |
+| `run` | `run`、ツール `brainstorm` |
+| `loop` | `loop` |
+
+モデルが呼ぶ pi のツールは、常に principal `agent`（既定では役割 `operator`、1 時間に 10 run まで）として動きます。CLI と pi のスラッシュコマンドは `$BRAINSTORM_PRINCIPAL`、なければ OS のユーザ名として動きます。一覧に無い名前は `default` の役割になり、ローカル利用向けに `admin` にしてあります。run と採否には principal が `actor` として記録されます。principal は起動した側が名乗るもので、認証はしません。共有のマシンでは `default` を `viewer` にし、起動設定で `BRAINSTORM_PRINCIPAL` を固定してください。
+
+**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。コンテナの中では Node の権限モデルで、読めるのをアプリのディレクトリに、書けるのを `data/` に絞ります。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
+
+```bash
+mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
+docker compose build
+docker compose run --rm brainstorm loop --runs 20 --concurrency 3
+docker compose run --rm brainstorm-offline        # ネットワーク無しでモック実行
+```
+
+イメージは npm から pi を入れ、pi が `OPENROUTER_API_KEY` を読むことを前提にしています。モックだけで使うなら `--build-arg INSTALL_PI=0` でビルドします。
 
 ## 保存されるデータ
 
@@ -209,8 +262,9 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 
 | 症状 | 対処 |
 |---|---|
-| `402 … requires more credits` | モデルのクレジット不足。`generator_models` を `:free` のモデルに変えるか、クレジットを追加する |
-| `429 … rate-limited upstream` | 無料モデルの混雑。時間をおくか別モデルに変える。失敗したモデルは記録され、他のモデルで実行は続く |
+| `402 … requires more credits` | モデルのクレジット不足。`routing.fallback_models` へ自動で切り替わる。そのモデルを使わないようにするには、`generator_models` を `:free` のモデルに変えるか、クレジットを追加する |
+| `429 … rate-limited upstream` | 無料モデルの混雑。そのモデルを冷却し、次の代替モデルへ切り替わる。すべて冷却中なら待って再試行する |
+| `error (forbidden)` / `error (quota_exceeded)` | principal に権限が無いか、1 時間あたりの run 数を使い切った。`config/rbac.yaml` を確認する |
 | `Response was truncated` | モデルの出力上限。`ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
 | `seed source … unavailable` | RSS 取得に失敗。静的シードで自動的に代替される |
 | `all generator models failed` | すべてのモデルが失敗。ログは `history.jsonl` に残る。`pi auth check` で認証を確認する |

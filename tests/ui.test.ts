@@ -10,14 +10,14 @@ import { progressPrinter } from "../src/ui/progress.ts";
 import { buildReport } from "../src/ui/report.ts";
 import { type Decision, terminalDecider, triage } from "../src/ui/triage.ts";
 import { searchIdeas } from "../src/agent/usecases.ts";
-import { mockDeps, ROOT } from "./helpers.ts";
+import { ADMIN, mockDeps, ROOT } from "./helpers.ts";
 
 const plain = (runIds: string[]): FormatOptions => ({ paint: makePaint(false), short: makeShortener(runIds), surface: "cli" });
 
 test("short idea ids resolve by unique prefix and latest; ambiguity lists candidates", async () => {
   const deps = mockDeps();
-  await brainstorm({ run_id: "dup-alpha" }, deps);
-  await brainstorm({ run_id: "dup-beta" }, deps);
+  await brainstorm({ run_id: "dup-alpha" }, deps, ADMIN);
+  await brainstorm({ run_id: "dup-beta" }, deps, ADMIN);
   const store = deps.store;
   const first = store.loadRuns()[0]!.ideas[0]!.idea_id;
   const lastRun = store.loadRuns()[1]!;
@@ -26,7 +26,7 @@ test("short idea ids resolve by unique prefix and latest; ambiguity lists candid
   assert.equal(resolveIdeaRef(store, "dup-a:0"), "dup-alpha:0");
   assert.equal(resolveIdeaRef(store, "latest:0"), `${lastRun.run_id}:0`);
   assert.equal(getIdea({ idea_id: "dup-b:0" }, store).idea.idea_id, "dup-beta:0");
-  assert.equal(reviewIdea({ idea_id: "latest:0", verdict: "reject" }, store).idea_id, "dup-beta:0");
+  assert.equal(reviewIdea({ idea_id: "latest:0", verdict: "reject" }, store, ADMIN).idea_id, "dup-beta:0");
 
   assert.throws(() => resolveIdeaRef(store, "dup:0"), (e: unknown) => e instanceof AgentError && e.code === "invalid_input" && JSON.stringify(e.details).includes("dup-alpha"));
   assert.throws(() => resolveIdeaRef(store, "zzz:0"), (e: unknown) => e instanceof AgentError && e.code === "not_found");
@@ -44,7 +44,7 @@ test("the shortener keeps at least 8 characters and grows until runs are disting
 
 test("run, search and detail output show estimates, short ids and next steps; color only when asked", async () => {
   const deps = mockDeps();
-  const run = await brainstorm({ run_id: "fmt-run-long-id", constraints: ["夜間のみ"] }, deps);
+  const run = await brainstorm({ run_id: "fmt-run-long-id", constraints: ["夜間のみ"] }, deps, ADMIN);
   const o = plain(["fmt-run-long-id"]);
   const text = formatRun(run, o);
   assert.match(text, /必須条件 {2}夜間のみ/);
@@ -63,20 +63,20 @@ test("run, search and detail output show estimates, short ids and next steps; co
 
 test("triage records decisions as they are made and stops on quit or end of input", async () => {
   const deps = mockDeps();
-  const run = await brainstorm({ run_id: "tri" }, deps);
+  const run = await brainstorm({ run_id: "tri" }, deps, ADMIN);
   assert.ok(run.selected.length >= 3);
 
   const script: Decision[] = [{ action: "accept", reason: "試しやすい" }, { action: "reject" }, { action: "quit" }];
-  const summary = await triage(deps.store, { run: "tri" }, async () => script.shift()!);
+  const summary = await triage(deps.store, { run: "tri" }, async () => script.shift()!, ADMIN);
   assert.deepEqual(summary, { total: run.selected.length, accepted: 1, rejected: 1, skipped: 0, remaining: run.selected.length - 2 });
-  const pending = await triage(deps.store, { run: "latest" }, async () => ({ action: "quit" }));
+  const pending = await triage(deps.store, { run: "latest" }, async () => ({ action: "quit" }), ADMIN);
   assert.equal(pending.total, run.selected.length - 2, "decided ideas are no longer pending");
 
   // 端末入力: d で詳細、不正なキーで再入力、a と理由、EOF で終了
   const lines = ["d", "x", "a", "安い", null];
   const out: string[] = [];
   const decide = terminalDecider(async () => lines.shift() ?? null, (t) => out.push(t), plain(["tri"]));
-  const s2 = await triage(deps.store, { run: "tri" }, decide);
+  const s2 = await triage(deps.store, { run: "tri" }, decide, ADMIN);
   assert.equal(s2.accepted, 1);
   assert.equal(s2.remaining, s2.total - 1);
   assert.ok(out.some((t) => t.includes("発散軸")), "detail was printed");
@@ -88,7 +88,7 @@ test("triage records decisions as they are made and stops on quit or end of inpu
 
 test("the HTML report escapes model output and contains filters and copy commands", async () => {
   const deps = mockDeps();
-  await brainstorm({ run_id: "rep" }, deps);
+  await brainstorm({ run_id: "rep" }, deps, ADMIN);
   const [record] = deps.store.loadRuns();
   record!.run_id = "evil";
   record!.ideas = record!.ideas.map((i, n) => ({ ...i, idea_id: `evil:${n}`, idea: { ...i.idea, title: `<script>alert(${n})</script>`, who: `"><img src=x onerror=alert(1)>` } }));

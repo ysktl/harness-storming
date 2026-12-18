@@ -3,12 +3,16 @@
  * プロトコル非依存なので、MCP アダプタを足すときもこの配列をそのまま公開できる。
  */
 import type { RunDeps } from "../harness/runner.ts";
+import type { Permission } from "../harness/types.ts";
 import type { HistoryStore } from "../storage/history.ts";
+import { type Actor, authorize } from "./authz.ts";
 import { AgentError, type AgentErrorResult, toErrorResult } from "./contract.ts";
 import { brainstorm, getIdea, reviewIdea, searchIdeas } from "./usecases.ts";
 
 export type ToolEnv = {
   store: HistoryStore;
+  /** 呼び出し元の principal。pi のツールでは常に agent。 */
+  actor: Actor;
   /** brainstorm だけが使う。読み取り系ツールではモデルも埋め込みも作らない。 */
   runDeps: () => RunDeps;
 };
@@ -20,6 +24,8 @@ export type AgentTool = {
   guidelines: string[];
   /** true なら履歴を変えず、モデルも外部通信も使わない。 */
   readOnly: boolean;
+  /** 実行に必要な権限（config/rbac.yaml）。 */
+  permission: Permission;
   parameters: Record<string, unknown>;
   run(params: unknown, env: ToolEnv): Promise<object>;
 };
@@ -49,6 +55,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "Estimated scores are model judgments, not facts. Present them as estimates.",
     ],
     readOnly: false,
+    permission: "run",
     parameters: {
       type: "object",
       properties: {
@@ -69,7 +76,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       },
       additionalProperties: false,
     },
-    run: (params, env) => brainstorm(params, env.runDeps()),
+    run: (params, env) => brainstorm(params, env.runDeps(), env.actor),
   },
   {
     name: "search_ideas",
@@ -84,6 +91,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "Use get_idea for the full text and provenance of a result; search results are summaries.",
     ],
     readOnly: true,
+    permission: "read",
     parameters: {
       type: "object",
       properties: {
@@ -110,6 +118,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     ].join(" "),
     guidelines: [],
     readOnly: true,
+    permission: "read",
     parameters: { type: "object", properties: { idea_id: IDEA_ID }, required: ["idea_id"], additionalProperties: false },
     run: async (params, env) => getIdea(params, env.store),
   },
@@ -123,6 +132,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     ].join(" "),
     guidelines: ["Call review_idea only to record a verdict the user actually gave; do not accept or reject ideas on your own judgment."],
     readOnly: false,
+    permission: "review",
     parameters: {
       type: "object",
       properties: {
@@ -133,7 +143,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       required: ["idea_id", "verdict"],
       additionalProperties: false,
     },
-    run: async (params, env) => reviewIdea(params, env.store),
+    run: async (params, env) => reviewIdea(params, env.store, env.actor),
   },
 ];
 
@@ -144,6 +154,7 @@ export function findTool(name: string): AgentTool | undefined {
 /** ツールを実行し、AgentError を契約どおりのエラー結果に変える。想定外の例外はそのまま投げる。 */
 export async function runTool(tool: AgentTool, params: unknown, env: ToolEnv): Promise<ToolOutcome> {
   try {
+    authorize(env.actor, tool.permission);
     return { ok: true, result: await tool.run(params, env) };
   } catch (e) {
     if (e instanceof AgentError) return { ok: false, result: toErrorResult(e) };

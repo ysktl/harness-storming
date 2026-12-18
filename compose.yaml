@@ -1,0 +1,40 @@
+# 最小権限サンドボックス（設計: docs/security-throughput-plan.md S4）
+#
+#   mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
+#   docker compose build
+#   docker compose run --rm brainstorm run --theme "地域交通"
+#   docker compose run --rm brainstorm loop --runs 20 --concurrency 3
+#   docker compose run --rm brainstorm-offline              # ネットワーク無しでモック実行
+x-hardening: &hardening
+  image: harness-storming:local
+  user: "1000:1000"
+  read_only: true                      # ルート FS は書き込み禁止
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  mem_limit: 1g
+  cpus: 2
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m
+  volumes:
+    - ./data:/app/data:rw              # 書けるのはここだけ
+    - ./config:/app/config:ro          # 権限表（rbac.yaml）を実行中に書き換えさせない
+
+services:
+  brainstorm:
+    <<: *hardening
+    build: .
+    environment:
+      BRAINSTORM_PRINCIPAL: sandbox    # config/rbac.yaml の principal
+    secrets: [openrouter_api_key]
+
+  brainstorm-offline:
+    <<: *hardening
+    network_mode: none
+    environment:
+      BRAINSTORM_PRINCIPAL: sandbox
+    command: ["run", "--mock", "--offline"]
+
+secrets:
+  openrouter_api_key:
+    file: ./secrets/openrouter_api_key

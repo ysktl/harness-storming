@@ -7,21 +7,24 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmbedder } from "./adapters/embedder.ts";
 import { MockLlm, PiCliLlm } from "./adapters/llm.ts";
+import { buildLlmStack } from "./adapters/router.ts";
+import { actorFor, authorize, humanPrincipal } from "./agent/authz.ts";
 import { loadConfig } from "./harness/config.ts";
 import { parse as parseYaml } from "yaml";
 import { AgentError, type AgentErrorResult, toErrorResult } from "./agent/contract.ts";
-import { brainstorm, getIdea, reviewIdea, searchIdeas } from "./agent/usecases.ts";
+import { brainstorm, brainstormLoop, getIdea, reviewIdea, searchIdeas } from "./agent/usecases.ts";
 import { refreshClusters, type RunDeps } from "./harness/runner.ts";
 import type { Seed } from "./harness/types.ts";
 import { httpFeedFetcher } from "./layers/seed_sampler.ts";
 import { HistoryStore } from "./storage/history.ts";
-import { colorEnabled, type FormatOptions, formatDetail, formatReview, formatRun, formatSearch, makePaint, makeShortener } from "./ui/format.ts";
+import { colorEnabled, type FormatOptions, formatDetail, formatLoop, formatReview, formatRun, formatSearch, makePaint, makeShortener } from "./ui/format.ts";
 import { progressPrinter } from "./ui/progress.ts";
 import { buildReport } from "./ui/report.ts";
 import { formatTriageSummary, terminalDecider, triage } from "./ui/triage.ts";
 
 const USAGE = `Usage:
   node src/cli.ts run [--brief FILE] [--theme T] [--constraint C]... [--audience A] [--run-id ID] [--mock] [--offline] [--replay-seeds RUN_ID] [--json]
+  node src/cli.ts loop [--runs N] [--duration 30m] [--concurrency C] [--max-calls N] [--brief FILE] [--theme T] [--constraint C]... [--audience A] [--mock] [--offline] [--json]
   node src/cli.ts search [--query Q] [--theme T] [--tag TAG] [--status S]... [--min-score X] [--run-id ID] [--limit N] [--cursor C] [--json]
   node src/cli.ts show <idea_id> [--json]
   node src/cli.ts review <idea_id> accept|reject [--reason TEXT] [--json]
@@ -39,10 +42,16 @@ Examples:
   node src/cli.ts run --brief briefs/example.yaml   # theme/constraints/audience from YAML; flags override, --constraint adds
   node src/cli.ts triage --run-id latest            # accept/reject pending ideas one key at a time
   node src/cli.ts report                            # write a self-contained HTML file of the history
+  node src/cli.ts loop --runs 50 --concurrency 3    # many runs in parallel; Ctrl-C once stops starting new runs
+  node src/cli.ts loop --duration 30m --max-calls 400
 
 Idea ids:
   Full ids ("<run_id>:3"), a unique run_id prefix ("9de84901:3") and the newest run ("latest:3") are accepted.
   --run-id in search/triage/report also accepts a prefix or "latest".
+
+Permissions (config/rbac.yaml):
+  The principal is $BRAINSTORM_PRINCIPAL or the OS user name. read: search/show/history/clusters, report: report,
+  review: review/triage, run: run, loop: loop.
 
 Common options:
   --json       print only JSON to stdout (schemas brainstorm.{run,search,idea,review,error}.v1); progress goes to stderr
@@ -51,6 +60,7 @@ Common options:
 
 Exit codes:
   0 success   1 run failed or aborted   2 invalid input or unsupported option   3 not found or run_id conflict
+  4 forbidden by config/rbac.yaml or run quota exceeded
   With --json, failures print {"schema":"brainstorm.error.v1","error":{"code",...}} to stdout.`;
 
 const { values, positionals } = parseArgs({
@@ -69,6 +79,10 @@ const { values, positionals } = parseArgs({
     reason: { type: "string" },
     brief: { type: "string" },
     out: { type: "string" },
+    runs: { type: "string" },
+    duration: { type: "string" },
+    concurrency: { type: "string" },
+    "max-calls": { type: "string" },
     mock: { type: "boolean", default: false },
     offline: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
@@ -90,6 +104,7 @@ const root = resolve(values.root ?? resolve(dirname(fileURLToPath(import.meta.ur
 const config = loadConfig(root);
 if (values.data) config.harness.data_dir = resolve(values.data);
 const store = new HistoryStore(config.harness.data_dir);
+const actor = actorFor(config.rbac, humanPrincipal());
 const embedder = createEmbedder(config.harness.embedding, async () =>
   execFileSync(process.env.PI_BIN ?? "pi", ["auth", "print-api-key", "--provider", "openrouter"], { encoding: "utf8" }).trim(),
 );
@@ -101,6 +116,8 @@ const EXIT_CODES: Record<AgentErrorResult["error"]["code"], number> = {
   unsupported_option: 2,
   not_found: 3,
   run_id_conflict: 3,
+  forbidden: 4,
+  quota_exceeded: 4,
 };
 
 function fail(e: AgentError): number {
@@ -142,34 +159,94 @@ function readBrief(path: string): Record<string, unknown> {
   return brief;
 }
 
+/** モデル呼び出しの層: RoutedLlm → RateLimitedLlm → pi（モックなら流量制限なし）。 */
+function llmStack(maxCalls: number | null = null) {
+  const inner = values.mock ? new MockLlm() : new PiCliLlm({ timeoutMs: config.harness.llm_timeout_ms });
+  return buildLlmStack(inner, config.harness, { rateLimit: !values.mock, maxCalls });
+}
+
+/** --brief と --theme / --constraint / --audience / --offline を合わせた依頼。 */
+function requestParams(): Record<string, unknown> {
+  const brief = values.brief !== undefined ? readBrief(values.brief) : {};
+  return {
+    ...brief,
+    ...(values.theme !== undefined ? { theme: values.theme } : {}),
+    ...(values.constraint ? { constraints: [...((brief.constraints as unknown[] | undefined) ?? []), ...values.constraint] } : {}),
+    ...(values.audience !== undefined ? { audience: values.audience } : {}),
+    ...(values.offline ? { offline: true } : {}),
+  };
+}
+
 async function run(): Promise<number> {
   const deps: RunDeps = {
     config,
-    llm: values.mock ? new MockLlm() : new PiCliLlm({ timeoutMs: config.harness.llm_timeout_ms }),
+    llm: llmStack().llm,
     embedder,
     store,
     ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }),
     onProgress: progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)),
   };
-  const brief = values.brief !== undefined ? readBrief(values.brief) : {};
-  const params = {
-    ...brief,
-    ...(values.theme !== undefined ? { theme: values.theme } : {}),
-    ...(values.constraint ? { constraints: [...((brief.constraints as unknown[] | undefined) ?? []), ...values.constraint] } : {}),
-    ...(values.audience !== undefined ? { audience: values.audience } : {}),
-    ...(values["run-id"] !== undefined ? { run_id: values["run-id"] } : {}),
-    ...(values.offline ? { offline: true } : {}),
-  };
+  const params = { ...requestParams(), ...(values["run-id"] !== undefined ? { run_id: values["run-id"] } : {}) };
   let replaySeeds: Seed[] | undefined;
   if (values["replay-seeds"] !== undefined) {
     replaySeeds = store.loadRuns().find((r) => r.run_id === values["replay-seeds"])?.seeds;
     if (!replaySeeds) throw new AgentError("not_found", `run not found: ${values["replay-seeds"]}`, { field: "replay-seeds" });
   }
-  const result = await brainstorm(params, deps, replaySeeds ? { replaySeeds } : {});
+  const result = await brainstorm(params, deps, actor, replaySeeds ? { replaySeeds } : {});
   return emit(result, (r) => formatRun(r, fmt()));
 }
 
+/** `90s` `30m` `2h` `1500ms`、単位なしは秒。 */
+function durationMs(v: string | undefined): number | undefined {
+  if (v === undefined) return undefined;
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(v.trim());
+  if (!m) throw new AgentError("invalid_input", "--duration must look like 90s, 30m or 2h", { field: "duration" });
+  const unit = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[(m[2] ?? "s") as "ms" | "s" | "m" | "h"];
+  return Math.round(Number(m[1]) * unit);
+}
+
+async function loop(): Promise<number> {
+  if (values["run-id"] !== undefined) throw new AgentError("invalid_input", "loop names its runs <loop_id>-<n>; --run-id is not accepted", { field: "run-id" });
+  authorize(actor, "loop");
+  const maxCalls = num("max-calls", values["max-calls"]) ?? config.harness.loop.max_calls;
+  const { llm, budget } = llmStack(maxCalls);
+  // 1 回目の Ctrl-C は新しい run を始めない。2 回目は実行中の run も中断する。
+  const stop = new AbortController();
+  const abort = new AbortController();
+  const onSigint = () => {
+    if (!stop.signal.aborted) {
+      stop.abort();
+      process.stderr.write("\nstopping after the runs in progress (Ctrl-C again to abort them)\n");
+    } else abort.abort();
+  };
+  process.on("SIGINT", onSigint);
+  const deps: RunDeps = { config, llm, embedder, store, signal: abort.signal, ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }) };
+  const params = {
+    ...requestParams(),
+    ...(values.runs !== undefined ? { runs: num("runs", values.runs) } : {}),
+    ...(values.duration !== undefined ? { duration_ms: durationMs(values.duration) } : {}),
+    ...(values.concurrency !== undefined ? { concurrency: num("concurrency", values.concurrency) } : {}),
+  };
+  try {
+    const result = await brainstormLoop(params, deps, actor, {
+      budget,
+      stopSignal: stop.signal,
+      onRunDone: (r) =>
+        process.stderr.write(
+          r.ok
+            ? `[loop] ${r.run_id} ok: ${r.generated} ideas, ${r.selected} selected (calls ${budget.used}${budget.max !== null ? `/${budget.max}` : ""})\n`
+            : `[loop] ${r.run_id} failed: ${(r.message ?? "").slice(0, 160)}\n`,
+        ),
+    });
+    emit(result, (r) => formatLoop(r, fmt()));
+    return result.runs.ok === 0 && result.runs.failed > 0 ? 1 : 0;
+  } finally {
+    process.off("SIGINT", onSigint);
+  }
+}
+
 function search(): number {
+  authorize(actor, "read");
   const params = {
     ...(values.query !== undefined ? { query: values.query } : {}),
     ...(values.theme !== undefined ? { theme: values.theme } : {}),
@@ -184,12 +261,13 @@ function search(): number {
 }
 
 function show(): number {
+  authorize(actor, "read");
   return emit(getIdea({ idea_id: positionals[1] }, store), (d) => formatDetail(d, fmt()));
 }
 
 function review(): number {
   const [ideaId, verdict] = positionals.slice(1);
-  const r = reviewIdea({ idea_id: ideaId, verdict, ...(values.reason !== undefined ? { reason: values.reason } : {}) }, store);
+  const r = reviewIdea({ idea_id: ideaId, verdict, ...(values.reason !== undefined ? { reason: values.reason } : {}) }, store, actor);
   return emit(r, (x) => formatReview(x, fmt()));
 }
 
@@ -220,7 +298,7 @@ async function triageCommand(): Promise<number> {
   rejectJson("triage");
   const io = lineReader();
   try {
-    const summary = await triage(store, values["run-id"] !== undefined ? { run: values["run-id"] } : {}, terminalDecider(io.read, (t) => process.stdout.write(`${t}\n`), fmt()));
+    const summary = await triage(store, values["run-id"] !== undefined ? { run: values["run-id"] } : {}, terminalDecider(io.read, (t) => process.stdout.write(`${t}\n`), fmt()), actor);
     process.stdout.write(`\n${formatTriageSummary(summary)}\n`);
     return 0;
   } finally {
@@ -230,6 +308,7 @@ async function triageCommand(): Promise<number> {
 
 function report(): number {
   rejectJson("report");
+  authorize(actor, "report");
   const now = new Date();
   const { html, runs, ideas } = buildReport(store, { ...(values["run-id"] !== undefined ? { run: values["run-id"] } : {}), now });
   if (runs === 0 && values["run-id"] !== undefined) throw new AgentError("not_found", `run not found: ${values["run-id"]}`, { field: "run-id" });
@@ -242,6 +321,7 @@ function report(): number {
 }
 
 function history(): number {
+  authorize(actor, "read");
   const runs = store.loadRuns().slice(-(num("limit", values.limit) ?? 10));
   for (const r of runs) {
     process.stdout.write(`${r.ts}  ${r.run_id}  ${r.facets.operator} × ${r.facets.constraint}\n`);
@@ -253,6 +333,7 @@ function history(): number {
 }
 
 function clusters(): number {
+  authorize(actor, "read");
   const cache = values.refresh ? refreshClusters(store, embedder, config) : (store.loadClusters(embedder.id) ?? refreshClusters(store, embedder, config));
   process.stdout.write(`embedder ${cache.embedder}, built ${cache.built_at}\n`);
   for (const c of cache.clusters) process.stdout.write(`  ${String(c.size).padStart(3)}  ${c.label}\n`);
@@ -268,6 +349,8 @@ async function main(): Promise<number> {
   switch (cmd) {
     case "run":
       return run();
+    case "loop":
+      return loop();
     case "search":
       return search();
     case "show":

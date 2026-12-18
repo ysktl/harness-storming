@@ -6,10 +6,10 @@ import { test } from "node:test";
 import { AGENT_TOOLS, findTool, runTool, type ToolEnv } from "../src/agent/tools.ts";
 import { BRAINSTORM_PARAMS, brainstorm, getIdea, reviewIdea, SEARCH_PARAMS, searchIdeas } from "../src/agent/usecases.ts";
 import type { ChatPrompt, LlmClient } from "../src/harness/types.ts";
-import { mockDeps, ROOT } from "./helpers.ts";
+import { ADMIN, mockDeps, ROOT } from "./helpers.ts";
 
 function envFor(deps = mockDeps()): ToolEnv & { deps: ReturnType<typeof mockDeps> } {
-  return { deps, store: deps.store, runDeps: () => deps };
+  return { deps, store: deps.store, actor: ADMIN, runDeps: () => deps };
 }
 
 async function call(name: string, params: unknown, env: ToolEnv) {
@@ -33,7 +33,7 @@ test("brainstorm passes constraints and audience to the generator and returns th
   const deps = mockDeps();
   const prompts: string[] = [];
   const llm: LlmClient = { complete: (m: string, p: ChatPrompt, o) => (prompts.push(p.user), deps.llm.complete(m, p, o)) };
-  const res = await brainstorm({ theme: "地域交通", constraints: ["スマホ不要", "予算10万円以内"], audience: "一人暮らしの高齢者", run_id: "agent-1" }, { ...deps, llm });
+  const res = await brainstorm({ theme: "地域交通", constraints: ["スマホ不要", "予算10万円以内"], audience: "一人暮らしの高齢者", run_id: "agent-1" }, { ...deps, llm }, ADMIN);
 
   assert.equal(res.schema, "brainstorm.run.v1");
   assert.equal(res.run_id, "agent-1");
@@ -86,7 +86,7 @@ test("invalid and unsupported brainstorm inputs fail before any model call", asy
 test("a run where every generator fails maps to run_failed with the run id", async () => {
   const deps = mockDeps();
   const llm: LlmClient = { complete: () => Promise.reject(new Error("down")) };
-  const out = await runTool(findTool("brainstorm")!, { run_id: "dead" }, { store: deps.store, runDeps: () => ({ ...deps, llm }) });
+  const out = await runTool(findTool("brainstorm")!, { run_id: "dead" }, { store: deps.store, actor: ADMIN, runDeps: () => ({ ...deps, llm }) });
   assert.ok(!out.ok);
   assert.equal(out.result.error.code, "run_failed");
   assert.equal((out.result.error.details as { run_id: string }).run_id, "dead");
@@ -94,8 +94,8 @@ test("a run where every generator fails maps to run_failed with the run id", asy
 
 test("search_ideas filters, pages stably across new runs and has no side effects", async () => {
   const deps = mockDeps();
-  await brainstorm({ run_id: "s-1", theme: "交通" }, deps);
-  await brainstorm({ run_id: "s-2", theme: "防災" }, deps);
+  await brainstorm({ run_id: "s-1", theme: "交通" }, deps, ADMIN);
+  await brainstorm({ run_id: "s-2", theme: "防災" }, deps, ADMIN);
   const history = join(deps.config.harness.data_dir, "history.jsonl");
   const before = readFileSync(history, "utf8");
 
@@ -115,7 +115,7 @@ test("search_ideas filters, pages stably across new runs and has no side effects
   const page1 = searchIdeas({ limit: 2 }, deps.store);
   assert.equal(page1.items.length, 2);
   assert.ok(page1.next_cursor);
-  await brainstorm({ run_id: "s-3" }, deps); // 新しい run が追記されても続きのページはずれない
+  await brainstorm({ run_id: "s-3" }, deps, ADMIN); // 新しい run が追記されても続きのページはずれない
   const page2 = searchIdeas({ limit: 2, cursor: page1.next_cursor }, deps.store);
   assert.deepEqual(page2.items.map((i) => i.idea_id), all.items.slice(2, 4).map((i) => i.idea_id));
 
@@ -128,7 +128,7 @@ test("search_ideas filters, pages stably across new runs and has no side effects
 
 test("get_idea returns provenance and review reasons; review_idea records the reason", async () => {
   const env = envFor();
-  const run = await brainstorm({ run_id: "g-1", theme: "介護", constraints: ["夜間のみ"] }, env.deps);
+  const run = await brainstorm({ run_id: "g-1", theme: "介護", constraints: ["夜間のみ"] }, env.deps, ADMIN);
   const id = run.selected[0]!.idea_id;
 
   const reviewed = await call("review_idea", { idea_id: id, verdict: "accept", reason: "小さく試せる" }, env);
@@ -150,7 +150,7 @@ test("get_idea returns provenance and review reasons; review_idea records the re
 
 test("history written before constraints, audience and review reasons still loads", async () => {
   const deps = mockDeps();
-  const run = await brainstorm({ run_id: "legacy" }, deps);
+  const run = await brainstorm({ run_id: "legacy" }, deps, ADMIN);
   const id = run.selected[0]!.idea_id;
   // 旧形式: run に constraints / audience が無く、review に reason が無い。
   const record = deps.store.loadRuns()[0]!;
@@ -163,7 +163,7 @@ test("history written before constraints, audience and review reasons still load
   assert.deepEqual(detail.provenance.constraints, []);
   assert.equal(detail.provenance.audience, null);
   assert.deepEqual(detail.reviews, [{ status: "rejected", reason: null, ts: "2026-01-01T00:00:00.000Z" }]);
-  assert.equal(reviewIdea({ idea_id: id, verdict: "accept" }, legacyStore).previous_status, "rejected");
+  assert.equal(reviewIdea({ idea_id: id, verdict: "accept" }, legacyStore, ADMIN).previous_status, "rejected");
 });
 
 test("CLI --json prints only contract JSON to stdout and uses the documented exit codes", () => {

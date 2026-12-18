@@ -19,6 +19,8 @@ export type RunOptions = {
   audience?: string | null;
   /** 監査・再実行用: ログに残ったシードをそのまま使う（外部取得しない）。 */
   replaySeeds?: Seed[];
+  /** 実行した principal。履歴に残す。 */
+  actor?: string;
 };
 
 export type RunDeps = {
@@ -32,6 +34,11 @@ export type RunDeps = {
   signal?: AbortSignal;
   now?: () => Date;
   retryDelayMs?: number;
+  /**
+   * 並行して走る run 同士で共有する索引。類似度ゲートを通った案のベクトルをここへ足し、
+   * 後から来た案はこれとも比べる（履歴ファイルにまだ書かれていない他 run の案を反発させるため）。
+   */
+  sharedIndex?: number[][];
 };
 
 export type RunResult = { record: RunRecord; selected: IdeaRecord[] };
@@ -100,33 +107,59 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   const audience = opts.audience ?? null;
   const ctx: DivergeContext = { theme: opts.theme ?? null, constraints, audience, seeds, facets, n: h.ideas_per_model };
   const historyIndex = store.loadVectors(embedder.id, h.history_window).map((v) => v.vector);
+  const shared = deps.sharedIndex;
   const pool: PoolEntry[] = [];
   const passedVectors = () => pool.filter((p) => p.reject === null).map((p) => p.vector);
+
+  /**
+   * 1 回の生成呼び出し用のオプション。モデル切替があれば失敗を記録し、実際に応答したモデルを返す。
+   * 呼び出しごとに作るので、並列に呼んでも取り違えない。
+   */
+  const tracked = (model: string) => {
+    const served = { model };
+    const opts: LlmOptions = {
+      ...llmOpts,
+      onEvent: (e) => {
+        if (e.kind === "failed") state.recordError(new Error(`${e.failure}, cooling ${Math.round(e.cooldownMs / 1000)}s: ${e.message}`), e.model);
+        else served.model = e.model;
+      },
+    };
+    return { opts, served };
+  };
 
   // 3. 生成・反発層
   const admit = async (model: string, ideas: Idea[]) => {
     const vectors = await embedder.embed(ideas.map(embeddingText));
-    const gated = gate(ideas.map((idea, i) => ({ item: idea, vector: vectors[i]! })), historyIndex, h.similarity_threshold, passedVectors());
+    // embed の後は同期的に比べて足すので、並行 run が間に割り込まない。
+    const index = shared ? [...historyIndex, ...shared] : historyIndex;
+    const gated = gate(ideas.map((idea, i) => ({ item: idea, vector: vectors[i]! })), index, h.similarity_threshold, passedVectors());
     for (const g of gated) {
       const reject: RejectReason | null = !g.passed ? "similarity" : checkViability(g.item).ok ? null : "viability";
       pool.push({ model, idea: g.item, vector: g.vector, maxSimilarity: g.maxSimilarity, reject });
+      if (g.passed) shared?.push(g.vector);
     }
     const passed = gated.filter((g) => g.passed).length;
     state.log(`[${model}] ${ideas.length} ideas, ${passed} passed similarity gate`);
   };
 
+  // 生成モデルは並列に呼び、類似度ゲートは設定の順に通す（結果が完了順に依存しない）。
   state.enter("generate");
+  const generated = await Promise.allSettled(
+    h.generator_models.map(async (model) => {
+      const t = tracked(model);
+      const { ideas } = await retry(() => generateIdeas(llm, model, ctx, t.opts));
+      return { model: t.served.model, ideas };
+    }),
+  );
   let generatedAny = false;
-  for (const model of h.generator_models) {
-    try {
-      const { ideas } = await retry(() => generateIdeas(llm, model, ctx, llmOpts));
-      generatedAny = true;
-      state.enter("gate");
-      await admit(model, ideas);
-      state.enter("generate");
-    } catch (e) {
-      state.recordError(e, model);
+  for (const [i, g] of generated.entries()) {
+    if (g.status === "rejected") {
+      state.recordError(g.reason, h.generator_models[i]);
+      continue;
     }
+    generatedAny = true;
+    state.enter("gate");
+    await admit(g.value.model, g.value.ideas);
   }
 
   const candidateCount = () => pool.filter((p) => p.reject === null).length;
@@ -134,8 +167,9 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
     state.enter("critic", `only ${candidateCount()} candidates (< ${h.min_candidates}), round ${round + 1}`);
     try {
       const existing = pool.filter((p) => p.reject === null).map((p) => p.idea);
-      const { ideas } = await retry(() => criticDiverge(llm, h.critic_model, ctx, existing, llmOpts));
-      await admit(h.critic_model, ideas);
+      const t = tracked(h.critic_model);
+      const { ideas } = await retry(() => criticDiverge(llm, h.critic_model, ctx, existing, t.opts));
+      await admit(t.served.model, ideas);
     } catch (e) {
       state.recordError(e, h.critic_model);
     }
@@ -150,7 +184,7 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   let raw = new Map<string, { novelty: number; feasibility: number; impact: number }>();
   if (candidates.length > 0) {
     try {
-      raw = await retry(() => scoreIdeas(llm, h.scorer_model, candidates, facets.constraint, llmOpts));
+      raw = await retry(() => scoreIdeas(llm, h.scorer_model, candidates, facets.constraint, tracked(h.scorer_model).opts));
     } catch (e) {
       state.recordError(e, h.scorer_model);
     }
@@ -188,6 +222,7 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
     config_digest: configDigest(config),
     ideas,
     errors: state.errors,
+    ...(opts.actor ? { actor: opts.actor } : {}),
   };
 
   state.enter("store");

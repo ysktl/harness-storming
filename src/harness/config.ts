@@ -5,8 +5,15 @@ import { parse } from "yaml";
 import {
   type Config,
   FACET_AXES,
+  FAILURE_KINDS,
   type FacetsConfig,
+  type FailureKind,
   type HarnessConfig,
+  type Permission,
+  PERMISSIONS,
+  type PrincipalPolicy,
+  type RateLimitRule,
+  type RbacConfig,
   type SeedSource,
   type SeedsConfig,
   type WeightedValue,
@@ -88,6 +95,45 @@ export function parseSeeds(raw: unknown, file = "seeds.yaml"): SeedsConfig {
   };
 }
 
+function parseRule(file: string, path: string, v: unknown): RateLimitRule {
+  const o = obj(file, path, v);
+  return { rpm: num(file, `${path}.rpm`, o.rpm, 1, 10000), concurrency: num(file, `${path}.concurrency`, o.concurrency, 1, 256) };
+}
+
+const DEFAULT_COOLDOWN_MS: Record<FailureKind, number> = { rate_limited: 60_000, exhausted: 3_600_000, unavailable: 3_600_000, transient: 15_000 };
+
+function parseRouting(file: string, v: unknown): HarnessConfig["routing"] {
+  const o = v === undefined ? {} : obj(file, "routing", v);
+  const cd = o.cooldown_ms === undefined ? {} : obj(file, "routing.cooldown_ms", o.cooldown_ms);
+  for (const k of Object.keys(cd)) if (!FAILURE_KINDS.includes(k as FailureKind)) fail(file, `routing.cooldown_ms.${k}`, `expected one of ${FAILURE_KINDS.join(" | ")}`);
+  const cooldown_ms = { ...DEFAULT_COOLDOWN_MS };
+  for (const k of FAILURE_KINDS) if (cd[k] !== undefined) cooldown_ms[k] = num(file, `routing.cooldown_ms.${k}`, cd[k], 0);
+  return {
+    fallback_models: o.fallback_models === undefined ? [] : strList(file, "routing.fallback_models", o.fallback_models),
+    cooldown_ms,
+  };
+}
+
+function parseRateLimits(file: string, v: unknown): HarnessConfig["rate_limits"] {
+  const o = v === undefined ? {} : obj(file, "rate_limits", v);
+  const p = o.providers === undefined ? {} : obj(file, "rate_limits.providers", o.providers);
+  const providers: Record<string, RateLimitRule> = {};
+  for (const [k, rule] of Object.entries(p)) providers[k] = parseRule(file, `rate_limits.providers.${k}`, rule);
+  return {
+    max_wait_ms: num(file, "rate_limits.max_wait_ms", o.max_wait_ms ?? 20_000, 0),
+    providers: { ...providers, default: providers.default ?? { rpm: 20, concurrency: 2 } },
+  };
+}
+
+function parseLoop(file: string, v: unknown): HarnessConfig["loop"] {
+  const o = v === undefined ? {} : obj(file, "loop", v);
+  return {
+    concurrency: num(file, "loop.concurrency", o.concurrency ?? 2, 1, 32),
+    max_consecutive_failures: num(file, "loop.max_consecutive_failures", o.max_consecutive_failures ?? 3, 1),
+    max_calls: num(file, "loop.max_calls", o.max_calls ?? 300, 1),
+  };
+}
+
 export function parseHarness(raw: unknown, file = "harness.yaml"): HarnessConfig {
   const o = obj(file, "$", raw);
   const clusters = obj(file, "clusters", o.clusters);
@@ -131,8 +177,36 @@ export function parseHarness(raw: unknown, file = "harness.yaml"): HarnessConfig
       model: str(file, "embedding.model", embedding.model),
       dims: num(file, "embedding.dims", embedding.dims ?? 512, 16, 8192),
     },
+    routing: parseRouting(file, o.routing),
+    rate_limits: parseRateLimits(file, o.rate_limits),
+    loop: parseLoop(file, o.loop),
     data_dir: str(file, "data_dir", o.data_dir ?? "data"),
   };
+}
+
+function parsePolicy(file: string, path: string, v: unknown, roles: Record<string, Permission[]>): PrincipalPolicy {
+  const o = obj(file, path, v);
+  const role = str(file, `${path}.role`, o.role);
+  if (!(role in roles)) fail(file, `${path}.role`, `unknown role ${role} (defined: ${Object.keys(roles).join(", ")})`);
+  return { role, max_runs_per_hour: o.max_runs_per_hour === undefined || o.max_runs_per_hour === null ? null : num(file, `${path}.max_runs_per_hour`, o.max_runs_per_hour, 0) };
+}
+
+export function parseRbac(raw: unknown, file = "rbac.yaml"): RbacConfig {
+  const o = obj(file, "$", raw);
+  const rolesRaw = obj(file, "roles", o.roles);
+  const roles: Record<string, Permission[]> = {};
+  for (const [name, perms] of Object.entries(rolesRaw)) {
+    if (!Array.isArray(perms)) fail(file, `roles.${name}`, "expected a list of permissions");
+    roles[name] = perms.map((p, i) => {
+      if (!PERMISSIONS.includes(p as Permission)) fail(file, `roles.${name}[${i}]`, `expected one of ${PERMISSIONS.join(" | ")}`);
+      return p as Permission;
+    });
+  }
+  if (Object.keys(roles).length === 0) fail(file, "roles", "expected at least one role");
+  const principalsRaw = o.principals === undefined ? {} : obj(file, "principals", o.principals);
+  const principals: Record<string, PrincipalPolicy> = {};
+  for (const [name, p] of Object.entries(principalsRaw)) principals[name] = parsePolicy(file, `principals.${name}`, p, roles);
+  return { roles, principals, default: parsePolicy(file, "default", o.default, roles) };
 }
 
 function readYaml(path: string): unknown {
@@ -147,6 +221,7 @@ export function loadConfig(rootDir: string): Config {
     harness: { ...harness, data_dir: join(rootDir, harness.data_dir) },
     facets: parseFacets(readYaml(join(dir, "facets.yaml"))),
     seeds: parseSeeds(readYaml(join(dir, "seeds.yaml"))),
+    rbac: parseRbac(readYaml(join(dir, "rbac.yaml"))),
   };
 }
 

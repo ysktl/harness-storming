@@ -115,9 +115,25 @@ The report is a single HTML file with no external resources, so you can open it 
 
 `search` returns pending and accepted ideas by default; add `--status rejected` to include discarded candidates.
 
+### Generate in volume (`loop`)
+
+Brainstorming favors quantity, so `loop` runs many runs back to back, several at a time, and stops on the first limit it reaches.
+
+```bash
+node src/cli.ts loop --runs 50 --concurrency 3          # 50 runs, 3 at a time
+node src/cli.ts loop --duration 30m --max-calls 400     # stop after 30 minutes or 400 model calls
+node src/cli.ts loop --runs 20 --theme "local transport" --mock --offline
+```
+
+- Ideas from runs that are still in progress also repel each other, so parallel runs do not return the same idea.
+- Within a run, the generator models are called in parallel.
+- Stop conditions: `--runs`, `--duration`, the call budget (`--max-calls`, default `loop.max_calls`), consecutive failed runs (`loop.max_consecutive_failures`), and the hourly run quota. Press Ctrl-C once to stop starting new runs; press it again to cancel the runs in progress.
+- Runs are named `<loop_id>-001`, `<loop_id>-002`, …. Sort the results with `triage` and `report` as usual.
+- `loop` requires the `loop` permission (only `admin` by default). It is not available as an agent tool.
+
 ### Scripting with `--json`
 
-`run`, `search`, `show` and `review` accept `--json`. Standard output then contains only one JSON document, and progress goes to standard error. Each document carries a versioned `schema` field (`brainstorm.run.v1`, `brainstorm.search.v1`, `brainstorm.idea.v1`, `brainstorm.review.v1`). Failures print `brainstorm.error.v1`:
+`run`, `loop`, `search`, `show` and `review` accept `--json`. Standard output then contains only one JSON document, and progress goes to standard error. Each document carries a versioned `schema` field (`brainstorm.run.v1`, `brainstorm.loop.v1`, `brainstorm.search.v1`, `brainstorm.idea.v1`, `brainstorm.review.v1`). Failures print `brainstorm.error.v1`:
 
 ```json
 { "schema": "brainstorm.error.v1", "error": { "code": "not_found", "message": "unknown idea_id: nope:0 …", "field": "idea_id" } }
@@ -129,6 +145,7 @@ The report is a single HTML file with no external resources, so you can open it 
 | 1 | The run failed or was cancelled | `run_failed`, `aborted` |
 | 2 | Invalid input or an option this version does not support | `invalid_input`, `unsupported_option` |
 | 3 | Unknown ID, or a `run_id` reused with different inputs | `not_found`, `run_id_conflict` |
+| 4 | Not permitted by `config/rbac.yaml`, or the hourly run quota is used up | `forbidden`, `quota_exceeded` |
 
 Scores in the output are estimates by the scoring model, not measurements.
 
@@ -165,13 +182,14 @@ When run as a pi extension, `temperature` and `max_tokens` are applied as config
 
 ## Configuration
 
-Configuration lives in three files under `config/`. Files are validated when loaded; errors identify the file and setting.
+Configuration lives in four files under `config/`. Files are validated when loaded; errors identify the file and setting.
 
 | File | Contents |
 |---|---|
 | `config/harness.yaml` | Models for generation, critique, and scoring; temperature; similarity threshold; selection counts; embedding method |
 | `config/facets.yaml` | Candidates and prior weights for the four divergence axes |
 | `config/seeds.yaml` | External seed sources (`list`, `tuple`, `rss`) and their weights |
+| `config/rbac.yaml` | Roles, principals and hourly run quotas |
 
 Frequently changed settings:
 
@@ -184,7 +202,42 @@ Frequently changed settings:
 | `selection.top_k` / `wildcards` | `3` / `1` | Number of ideas to keep. |
 | `embedding.provider` | `hash` | `hash` is local and needs no API; `openrouter` detects semantic similarity and requires credits. |
 
+| `routing.fallback_models` | Two free models | Models to try, in order, when a model fails or is cooling down. |
+| `rate_limits.providers` | `openrouter`: 20 rpm, 4 at a time | Outgoing request limits per provider. |
+| `loop.concurrency` / `max_calls` | `2` / `300` | Defaults for `loop`. |
+
 Find model IDs with `pi --list-models <search term>`.
+
+## Security and permissions
+
+The design is in [`docs/security-throughput-plan.md`](docs/security-throughput-plan.md).
+
+**Automatic model switching.** When a model call fails with 429 (rate limited), 402 (no credits), 404 (unknown model) or a 5xx/timeout, that model cools down for a while (`routing.cooldown_ms`, or the server's `retry-after`) and the call moves to the next model in `routing.fallback_models`. Each idea records the model that actually answered, and the failure appears in the run's warnings. Other failures are not retried on another model.
+
+**Rate limits.** Calls to each provider are limited to `rpm` per minute and `concurrency` at a time. If the wait for a free slot would exceed `rate_limits.max_wait_ms`, the call moves to another model instead. A call budget caps the total number of calls in a `loop`.
+
+**Roles (RBAC).** `config/rbac.yaml` maps principals to roles, and roles to permissions:
+
+| Permission | Allows |
+|---|---|
+| `read` | `search`, `show`, `history`, `clusters`; the `search_ideas` and `get_idea` tools |
+| `report` | `report` |
+| `review` | `review`, `triage`; the `review_idea` tool |
+| `run` | `run`; the `brainstorm` tool |
+| `loop` | `loop` |
+
+The pi tools that the model calls always act as the principal `agent` (role `operator`, 10 runs per hour by default). The CLI and pi slash commands act as `$BRAINSTORM_PRINCIPAL`, or the OS user name. Names not listed get the `default` role, which is `admin` for local use. Runs and reviews record the principal as `actor`. Principals are asserted by whoever starts the process. They are not authenticated, so on a shared machine set `default` to `viewer` and fix `BRAINSTORM_PRINCIPAL` in the launcher.
+
+**Container sandbox.** `compose.yaml` runs the CLI as a non-root user with a read-only root file system, no Linux capabilities, `no-new-privileges`, and limits on processes, memory and CPU. Only `data/` is writable, `config/` is mounted read-only, and the API key comes from a secret file. Inside the container, Node's permission model limits reads to the app and writes to `data/`. The pi subprocess only receives allow-listed environment variables, so other credentials on the host are not passed to it.
+
+```bash
+mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
+docker compose build
+docker compose run --rm brainstorm loop --runs 20 --concurrency 3
+docker compose run --rm brainstorm-offline        # mock run with no network
+```
+
+The image installs pi from npm and assumes that pi reads `OPENROUTER_API_KEY`. Build with `--build-arg INSTALL_PI=0` for mock-only use.
 
 ## Stored data
 
@@ -209,8 +262,9 @@ Delete `data/` to start without history. Use `--data <dir>` to keep separate his
 
 | Symptom | Resolution |
 |---|---|
-| `402 … requires more credits` | The model has insufficient credits. Change `generator_models` to `:free` models or add credits. |
-| `429 … rate-limited upstream` | A free model is busy. Wait or switch models. Failed models are recorded and the run continues with others. |
+| `402 … requires more credits` | The model has insufficient credits. The run switches to `routing.fallback_models` automatically. To stop trying the model, change `generator_models` to `:free` models or add credits. |
+| `429 … rate-limited upstream` | A free model is busy. The model cools down and the run switches to the next fallback. If every model is cooling down, the run waits and retries. |
+| `error (forbidden)` / `error (quota_exceeded)` | The principal lacks the permission or used up its hourly runs. See `config/rbac.yaml`. |
 | `Response was truncated` | The model's output limit was reached. Reduce `ideas_per_model` or run from the pi extension to apply `max_tokens`. |
 | `seed source … unavailable` | RSS could not be fetched. Static seeds are used automatically. |
 | `all generator models failed` | Every model failed. Check the errors in `history.jsonl` and verify credentials with `pi auth check`. |

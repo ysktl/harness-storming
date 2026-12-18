@@ -36,3 +36,23 @@ embedding:
   dims: 512                    # provider=hash の次元
 
 data_dir: data
+
+# モデル自動切替: 429・402・5xx などで失敗したモデルを冷却し、次の候補で呼び直す
+routing:
+  fallback_models:
+    - openrouter/openrouter/free
+    - openrouter/nvidia/nemotron-3.5-lightning:free
+  cooldown_ms: { rate_limited: 60000, exhausted: 3600000, unavailable: 3600000, transient: 15000 }
+
+# 外向きのレート制限。キーは provider（モデル ID の最初の / より前）。default はその他すべて
+rate_limits:
+  max_wait_ms: 20000           # 枠が空くまでの待ちがこれを超えるなら別モデルへ切り替える
+  providers:
+    default: { rpm: 20, concurrency: 2 }
+    openrouter: { rpm: 20, concurrency: 4 }
+
+# loop コマンド（量産）の既定
+loop:
+  concurrency: 2               # 並行に回す run 数
+  max_consecutive_failures: 3  # 連続でこの数だけ run が失敗したら止める
+  max_calls: 300               # 1 回の loop でのモデル呼び出し総数の上限
