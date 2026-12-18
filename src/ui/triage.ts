@@ -2,6 +2,7 @@
  * 仕分けモード。未レビュー（pending）の案を 1 件ずつ判断させ、判断のたびに review を追記する。
  * 判断の取り方（CLI の 1 キー入力、pi のダイアログ）は decide として外から渡す。
  */
+import { type Actor, authorize } from "../agent/authz.ts";
 import type { AgentIdeaDetail } from "../agent/contract.ts";
 import { getIdea, reviewIdea, searchIdeas } from "../agent/usecases.ts";
 import type { HistoryStore } from "../storage/history.ts";
@@ -23,7 +24,8 @@ export function pendingIdeaIds(store: HistoryStore, run?: string): string[] {
   return ids;
 }
 
-export async function triage(store: HistoryStore, opts: { run?: string }, decide: Decide): Promise<TriageSummary> {
+export async function triage(store: HistoryStore, opts: { run?: string }, decide: Decide, actor: Actor): Promise<TriageSummary> {
+  authorize(actor, "review");
   const ids = pendingIdeaIds(store, opts.run);
   const summary: TriageSummary = { total: ids.length, accepted: 0, rejected: 0, skipped: 0, remaining: ids.length };
   for (const [n, id] of ids.entries()) {
@@ -34,7 +36,7 @@ export async function triage(store: HistoryStore, opts: { run?: string }, decide
       summary.skipped++;
       continue;
     }
-    reviewIdea({ idea_id: id, verdict: decision.action, ...(decision.reason ? { reason: decision.reason } : {}) }, store);
+    reviewIdea({ idea_id: id, verdict: decision.action, ...(decision.reason ? { reason: decision.reason } : {}) }, store, actor);
     summary[decision.action === "accept" ? "accepted" : "rejected"]++;
   }
   return summary;

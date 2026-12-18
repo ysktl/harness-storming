@@ -1,0 +1,213 @@
+# セキュリティ・権限とループ量産の設計
+
+## 実装状況（2026-12-18）
+
+S1〜S6 をすべて実装した。
+
+| 項目 | 実装 |
+|---|---|
+| S1 モデル自動切替 | `src/adapters/router.ts` の `RoutedLlm`。設定は `harness.yaml` の `routing` |
+| S2 API レートリミット | `src/adapters/ratelimit.ts` の `RateLimitedLlm`（provider ごとの rpm と同時実行数）と `CallBudget`（呼び出し総数の上限）。利用者ごとの実行回数上限は S3 の `max_runs_per_hour` |
+| S3 RBAC | `config/rbac.yaml` と `src/agent/authz.ts`。書き込み（run・loop・review）はユースケース層で、読み取りは各入口で権限を確かめる。run と review に `actor` を記録する |
+| S4 サンドボックス | `Dockerfile`・`compose.yaml`。非 root・読み取り専用ルート FS・全 capability 削除・Node の権限モデル。pi 子プロセスへ渡す環境変数を許可リストに絞る（`PiCliLlm`） |
+| S5 ループ量産 | `src/harness/loop.ts` の `runLoop` と CLI の `loop`。run を並行に回し、run 間でも反発をかける。1 run 内の生成モデルも並列に呼ぶ |
+| S6 契約 | エラーコード `forbidden`・`quota_exceeded` を追加。新しい結果 `brainstorm.loop.v1` |
+
+コンテナは `podman build --build-arg INSTALL_PI=0` で組み立て、compose と同じ制限（非 root・読み取り専用・capability なし・ネットワークなし）で `loop --mock --offline` が通ること、`data/` の外への書き込みが拒否されること、principal `agent` の `loop` が終了コード 4 になることを確かめた。pi を入れたイメージで実モデルを呼ぶ確認はしていない（pi が `OPENROUTER_API_KEY` を読む前提）。外向き通信を OpenRouter だけに絞る egress プロキシは未実装（「今後」を参照）。
+
+## 目的
+
+このハーネスを、1 人がローカルで回す道具から、次の使い方に耐える道具にする。
+
+- エージェント（pi のツール）や複数の人が同じ履歴を使う。
+- 無料枠のモデルを使い、レート制限や残高不足に当たっても止まらずに回り続ける。
+- 長時間・大量に回す（「ブレストは質より量」）。
+
+量を増やすと、外部 API への呼び出しと、モデル出力を扱う面がそのまま増える。そこで、量産の仕組みと、それを安全に回すための権限・制限・隔離を同じ設計で扱う。
+
+## 現状と課題
+
+| 観点 | 現状 | 課題 |
+|---|---|---|
+| モデル障害 | `withRetry` で同じモデルを 2 回まで再試行する | 402（残高不足）や 429（レート制限）のモデルを再試行しても無駄。別のモデルに切り替えない |
+| 外部 API の流量 | 制限なし | 並行に回すと無料枠の rpm をすぐ超え、429 の嵐になる |
+| 呼び出し回数 | 上限なし | 暴走やループで課金・枠を使い切る |
+| 権限 | 誰でも全操作できる | エージェントが勝手に大量実行・採否記録できる。誰が実行・採否したか残らない |
+| 実行環境 | ホストでそのまま動く | pi 子プロセスにホストの環境変数（他サービスのトークンなど）がすべて渡る。ファイルシステム全体に書ける |
+| 量 | 1 コマンド 1 run。生成モデルは順に呼ぶ | 量を出すには手でコマンドを繰り返すしかない。並行に回すと run 同士で反発がかからない |
+
+## 設計原則
+
+1. **コアはインターフェースだけを見る。** 切替・流量制限・予算は `LlmClient` のデコレータとして重ね、`runner.ts` や層のコードには入れない。pi 固有コードは今までどおりアダプタに閉じる。
+2. **既定は安全側、緩めるのは設定で明示する。** ただし、ローカルの 1 人利用を壊さない既定にする（`rbac.yaml` の `default` は `admin`。共有環境では `viewer` に下げる）。
+3. **権限の確認は境界でだけ行う。** 書き込み（run・loop・review）はユースケース層で確かめる。どの入口から呼んでも抜けられない。読み取りは入口（CLI・pi コマンド・ツール）で確かめる。
+4. **記録で追える。** 誰が実行・採否したか（`actor`）、どのモデルが実際に応答したか、何回切り替えたかを履歴に残す。
+5. **隔離は多層にする。** コンテナ（OS）、Node の権限モデル（プロセス）、子プロセスの環境変数（認証情報）の 3 層で絞る。
+6. **量は並行とスケジューリングで稼ぐ。** temperature は上げない（上限 1.2 は維持）。多様性は今までどおりシード・軸・反発で稼ぐ。
+
+## 全体構成
+
+```text
+CLI / pi コマンド / pi ツール（入口: principal を決め、読み取りの権限を確かめる）
+        │ actor
+        ▼
+ユースケース層（brainstorm / brainstormLoop / reviewIdea: 権限と実行回数上限を確かめる）
+        │
+        ▼
+runLoop（並行に run を回す。停止条件・連続失敗・予算）
+        │
+        ▼
+runBrainstorm（1 run。生成モデルを並列に呼び、run 間の反発には共有索引を使う）
+        │ LlmClient
+        ▼
+RoutedLlm（失敗したモデルを冷却し、代替モデルへ切り替える）
+        ▼
+RateLimitedLlm（provider ごとの rpm・同時実行数、CallBudget）
+        ▼
+PiCliLlm / PiRegistryLlm / MockLlm
+```
+
+## 機能
+
+### S1. モデル自動切替（`RoutedLlm`）
+
+呼び出しが失敗したら、失敗の種類で分類し、そのモデルを一定時間「冷却中」にして、次の候補モデルで呼び直す。
+
+| 種類 | 判定（エラーメッセージ） | 既定の冷却 |
+|---|---|---|
+| `rate_limited` | `429`、`rate limit`、`too many requests` | 60 秒。`retry-after` があればその秒数 |
+| `exhausted` | `402`、`insufficient`、`credit`、`quota` | 1 時間 |
+| `unavailable` | `404`、`model not found`、`no endpoints` | 1 時間 |
+| `transient` | `5xx`、`timeout`、`ECONNRESET`、`overloaded`、`empty response` | 15 秒 |
+
+- 候補の順は「要求されたモデル → `routing.fallback_models` の順」。冷却中のモデルは飛ばす。
+- 上の表に当たらない失敗（入力の誤り、予算切れ、中断）は切り替えずにそのまま投げる。
+- すべて冷却中なら `all models cooling down` を投げ、`runner.ts` の `withRetry` が待って再試行する。
+- 冷却状態はプロセス内で共有する。`loop` の中では、ある run で 402 になったモデルを後続の run も避ける。
+- 切替が起きたら `LlmOptions.onEvent` で知らせる。runner は失敗をこれまでどおり `errors`（エージェントには `warnings`）に記録し、案の `model` には実際に応答したモデルを入れる。
+
+### S2. API レートリミットと予算
+
+**外向き（モデル API）:** `RateLimitedLlm` が provider（モデル ID の最初の `/` より前）ごとに次を守る。
+
+- `rpm`: 直近 60 秒の呼び出し開始数の上限（スライディングウィンドウ）。
+- `concurrency`: 同時に実行中の呼び出し数の上限。
+- 枠が空くまでの待ちが `max_wait_ms` を超えるなら待たずに `rate_limited` として失敗させる。`RoutedLlm` はこれを受けて別の provider のモデルへ切り替える。
+
+**呼び出し総数:** `CallBudget` がプロセス（または 1 回の `loop`）での呼び出し回数を数え、上限を超えたら `call budget exhausted` を投げる。`loop` は予算が尽きたら新しい run を始めずに止まる。
+
+**利用者ごと（入口側）:** `rbac.yaml` の `max_runs_per_hour` で、principal ごとの直近 1 時間の run 数を制限する。数は履歴（run の `actor`）から数えるので、プロセスをまたいでも効く。超えたら `quota_exceeded` を返す。
+
+モックの実行では外部 API を呼ばないので、`RateLimitedLlm` を挟まない（予算だけは数える）。
+
+### S3. RBAC
+
+`config/rbac.yaml`:
+
+```yaml
+roles:
+  viewer:   [read, report]
+  reviewer: [read, report, review]
+  operator: [read, report, review, run]
+  admin:    [read, report, review, run, loop]
+principals:
+  agent: { role: operator, max_runs_per_hour: 10 }
+default: { role: admin }
+```
+
+| 権限 | 対象 |
+|---|---|
+| `read` | `search` `show` `history` `clusters`、ツール `search_ideas` `get_idea` |
+| `report` | `report` |
+| `review` | `review` `triage`、ツール `review_idea` |
+| `run` | `run`、ツール `brainstorm` |
+| `loop` | `loop` |
+
+- **principal の決め方:** pi のツール（モデルが呼ぶ）は常に `agent`。CLI と pi のスラッシュコマンド（人が打つ）は環境変数 `BRAINSTORM_PRINCIPAL`、なければ OS のユーザ名。`principals` に無い名前は `default` の役割になる。
+- **これは認可であって認証ではない。** principal は起動した側（シェル、コンテナ、pi 拡張）が名乗る。ローカルの 1 人利用では `default: admin` なので、名乗りを変えても権限は上がらない。共有環境では `default` を `viewer` にし、コンテナの起動設定で `BRAINSTORM_PRINCIPAL` を固定する。ネットワーク越しの入口（MCP・HTTP）を足すときは、その入口で認証して principal を決める。
+- **監査:** run と review のイベントに `actor` を記録する。`get_idea` の来歴にも `actor` を出す（追加のみ）。
+- **エラー:** 権限が無ければ `forbidden`、上限を超えたら `quota_exceeded`。CLI の終了コードはどちらも 4。
+- 設定は `config.ts` で読み込み時に検証する。未知の権限名、存在しない役割、未定義の `default` は起動時にエラーにする。
+
+### S4. コンテナでの最小権限サンドボックス
+
+3 層で絞る。
+
+**1. コンテナ（`compose.yaml`）**
+
+| 設定 | 値 | 理由 |
+|---|---|---|
+| `user` | `1000:1000`（非 root） | root での実行をやめる |
+| `read_only` | `true` | ルート FS への書き込みを禁止。書けるのは `data/` のボリュームと `/tmp`（tmpfs）だけ |
+| `cap_drop` | `ALL` | capability を一切持たない |
+| `security_opt` | `no-new-privileges:true` | setuid などで権限を上げられない |
+| `pids_limit` `mem_limit` `cpus` | 256 / 1g / 2 | 暴走したときの被害を抑える |
+| `secrets` | `openrouter_api_key`（ファイル） | API キーを環境変数やイメージに焼き込まない。起動時に読んで pi の子プロセスにだけ渡す |
+| `config/` | 読み取り専用でマウント | 実行中に設定（権限表を含む）を書き換えられない |
+
+オフラインの確認用に `network_mode: none` のサービス（`brainstorm-offline`）も用意する。
+
+**2. Node の権限モデル** — コンテナの中では `node --permission` で起動する。読めるのはアプリのディレクトリ、書けるのは `data/` だけにする。子プロセスは pi の起動にだけ必要なので `--allow-child-process` を付ける。`--allow-addons` と `--allow-worker` は付けない。子プロセスは Node の権限モデルの外で動くので、pi に対する境界はコンテナ（1）と環境変数の絞り込み（3）が受け持つ。
+
+**3. pi 子プロセスの環境変数** — `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`PATH` `HOME` `LANG` `LC_*` `TMPDIR` `XDG_*` `PI_*` `OPENROUTER_API_KEY` と proxy・CA 証明書の設定）。ホストにある他サービスのトークンは渡らない。pi は今までどおり `--no-tools --no-extensions --no-mcp` などで、ツール実行を一切しない状態で呼ぶ。
+
+### S5. ループ量産（`loop`）
+
+```text
+node src/cli.ts loop --runs 50 --concurrency 3            # 50 run を 3 並行で
+node src/cli.ts loop --duration 30m --max-calls 400       # 30 分か 400 呼び出しで止める
+node src/cli.ts loop --runs 20 --mock --offline           # オフラインで量産の動作確認
+```
+
+- **停止条件:** `--runs`・`--duration`・予算（`--max-calls`、既定は `loop.max_calls`）・連続失敗（`loop.max_consecutive_failures`）・実行回数上限・Ctrl-C のうち最初に当たったもの。Ctrl-C を 1 回押すと新しい run を始めずに実行中の run を待つ。2 回押すと中断する。
+- **並行:** `--concurrency` 個のワーカーが run を取り合う。流量は S2 の制限が抑えるので、並行数を上げても 429 の嵐にはならない。
+- **run 間の反発:** 並行して走る run は、互いの結果を履歴ファイルからはまだ読めない。そこで `loop` が共有の索引（`RunDeps.sharedIndex`）を渡し、各 run は類似度ゲートを通った案をそこへ足す。後から来た案は、同時に走っている他の run の案とも比べられる。
+- **run 内の並列:** 生成モデルを順に呼ぶのをやめ、並列に呼ぶ。類似度ゲートは設定の順に通すので、結果は呼び出しの完了順に依存しない。
+- **run_id:** `<loop_id>-<連番>`（例 `a1b2c3d4-007`）。あとで `search --run-id` や `report` で追える。
+- **結果:** 人間向けには集計（run 数、生成数、ゲート通過数、選出数、モデル切替数、呼び出し数、毎分の案数）と次の一手を出す。`--json` では `brainstorm.loop.v1` を出す。
+- **権限:** `loop` 権限（既定では `admin` だけ）が必要。エージェントのツールには出さない。各 run の前に実行回数上限を確かめる。
+
+量を出したあとの絞り込みは、既存の評価層（top_k とワイルドカード）、`triage`、`report` がそのまま受け持つ。
+
+### S6. 契約の変更
+
+- `brainstorm.error.v1` に `forbidden` と `quota_exceeded` を追加する。既存のコードと形は変えないので版は上げない。
+- `brainstorm.idea.v1` の `provenance` に `actor`（`string | null`）を追加する。追加のみ。
+- `brainstorm.loop.v1` を新設する。
+
+## 設定の追加（`config/harness.yaml`）
+
+```yaml
+routing:
+  fallback_models: [ … ]          # 失敗・冷却中のモデルの代わりに順に試す
+  cooldown_ms: { rate_limited: 60000, exhausted: 3600000, unavailable: 3600000, transient: 15000 }
+rate_limits:
+  max_wait_ms: 20000
+  providers:
+    default:    { rpm: 20, concurrency: 2 }
+    openrouter: { rpm: 20, concurrency: 4 }
+loop:
+  concurrency: 2
+  max_consecutive_failures: 3
+  max_calls: 300
+```
+
+## テスト
+
+ネットワークを使わず、時計と sleep を差し替えて決定論的に確かめる。
+
+| 対象 | 確かめること |
+|---|---|
+| `RateLimitedLlm` | rpm を超えた呼び出しが窓が空くまで待つ。待ちが `max_wait_ms` を超えると `rate_limited` で失敗する。同時実行数を超えない。予算を超えると失敗する |
+| `RoutedLlm` | 402・429 で代替モデルへ切り替え、冷却中のモデルを飛ばす。冷却が明けたら元のモデルに戻る。分類できない失敗は切り替えない。中断は切り替えない |
+| runner | 切替が起きた案の `model` が実際に応答したモデルになり、失敗が `errors` に残る。共有索引に入った案を反発し、自分の案を足す。生成モデルを並列に呼んでも同じ run_id で同じ案になる（既存の再現テスト） |
+| RBAC | 役割ごとの許可・拒否、`agent` の実行回数上限、`actor` の記録、設定の検証エラー |
+| `loop` | 指定数の run を並行に回す。run 間で同じ案が選ばれない。予算・連続失敗・時間・Ctrl-C 相当の合図で止まる |
+| CLI | `BRAINSTORM_PRINCIPAL=agent` の `loop` が終了コード 4 になり、`run` は通る。`loop` の人間向け出力と `--json` |
+
+## 今後
+
+- **egress の制限:** コンテナからの外向き通信を OpenRouter のドメインだけに絞る。許可リスト付きの転送プロキシを別コンテナで立て、アプリのコンテナは内部ネットワークだけに置く。pi は `HTTPS_PROXY` を通す（環境変数の許可リストには入れてある）。
+- **冷却状態の永続化:** 今はプロセス内だけ。単発の CLI 実行が続く使い方では、`data/model_health.json` に残すと 402 のモデルを毎回試さずに済む。
+- **複数プロセスの同時書き込み:** `facet_stats.json` と `clusters.json` は 1 プロセス内では安全だが、`loop` を 2 本同時に走らせると上書きが競合しうる。ロックファイルか、統計も追記ログにして読み込み時に畳み込む形にする。
+- **埋め込み API の流量制限:** `embedding.provider: openrouter` のときの埋め込み呼び出しは、まだ `RateLimitedLlm` の外にある。

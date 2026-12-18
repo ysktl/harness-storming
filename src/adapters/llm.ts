@@ -2,8 +2,15 @@ import { spawn } from "node:child_process";
 import { Rng } from "../harness/rng.ts";
 import type { ChatPrompt, LlmClient, LlmOptions } from "../harness/types.ts";
 
+/** pi 子プロセスに渡してよい環境変数。ホストにある他サービスの認証情報は渡さない。 */
+const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LANGUAGE|TZ|TMPDIR|LC_\w+|XDG_\w+|PI_\w+|OPENROUTER_API_KEY|NODE_EXTRA_CA_CERTS|SSL_CERT_(FILE|DIR)|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy)$/;
+
+export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([k, v]) => v !== undefined && ENV_ALLOW.test(k)));
+}
+
 /**
- * pi を print モードのサブプロセスとして呼ぶ。プロンプトは stdin で渡す。
+ * pi を print モードのサブプロセスとして呼ぶ。環境変数は childEnv() の許可リストだけを渡す。プロンプトは stdin で渡す。
  * pi の CLI は temperature / max_tokens を受け付けないため、それらはモデル既定になる。
  * 細かく制御したい場合は pi 拡張経由（ctx.modelRegistry.complete）で実行する。
  */
@@ -26,7 +33,7 @@ export class PiCliLlm implements LlmClient {
     ];
     return new Promise((resolve, reject) => {
       const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
-      const child = spawn(this.bin, args, { stdio: ["pipe", "pipe", "pipe"], signal });
+      const child = spawn(this.bin, args, { stdio: ["pipe", "pipe", "pipe"], signal, env: childEnv() });
       let out = "";
       let err = "";
       child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));

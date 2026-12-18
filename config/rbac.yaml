@@ -1,0 +1,20 @@
+# 役割ベースのアクセス制御（設計: docs/security-throughput-plan.md S3）
+#
+# 権限: read（search / show / history / clusters）, report, review（review / triage）, run, loop
+# principal の決め方:
+#   pi のツール（モデルが呼ぶ）      → agent
+#   CLI と pi のスラッシュコマンド    → 環境変数 BRAINSTORM_PRINCIPAL、なければ OS のユーザ名
+# principal は起動した側が名乗るもので、認証ではない。共有環境では default を viewer に下げ、
+# コンテナの起動設定で BRAINSTORM_PRINCIPAL を固定する。
+roles:
+  viewer: [read, report]
+  reviewer: [read, report, review]
+  operator: [read, report, review, run]
+  admin: [read, report, review, run, loop]
+
+principals:
+  agent: { role: operator, max_runs_per_hour: 10 }   # エージェントは量産（loop）できない
+  sandbox: { role: admin, max_runs_per_hour: 120 }   # compose.yaml のコンテナ
+
+# principals に無い名前。ローカルの 1 人利用を想定して admin。
+default: { role: admin }

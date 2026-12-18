@@ -2,7 +2,7 @@
  * 人間向けの表示整形。入力はエージェントと同じ結果契約（src/agent/contract.ts）で、ここは文字列を作るだけ。
  * `--json` の出力には使わない。
  */
-import type { AgentIdea, AgentIdeaDetail, AgentReviewResult, AgentRunResult, AgentSearchResult } from "../agent/contract.ts";
+import type { AgentIdea, AgentIdeaDetail, AgentLoopResult, AgentReviewResult, AgentRunResult, AgentSearchResult, LoopStopReason } from "../agent/contract.ts";
 import type { IdeaStatus } from "../harness/types.ts";
 
 // ---- 色 --------------------------------------------------------------------
@@ -179,4 +179,38 @@ export function formatDetail(d: AgentIdeaDetail, o: FormatOptions, opts: { nextS
 export function formatReview(r: AgentReviewResult, o: FormatOptions): string {
   const change = r.previous_status === r.status ? o.paint.status(r.status) : `${r.previous_status} → ${o.paint.status(r.status)}`;
   return `${o.short(r.idea_id)}  ${change}  ${r.title}${r.reason ? `  （${r.reason}）` : ""}`;
+}
+
+const STOP_LABEL: Record<LoopStopReason, string> = {
+  runs: "指定の run 数に達した",
+  duration: "指定の時間が過ぎた",
+  budget: "呼び出し予算を使い切った",
+  failures: "run が続けて失敗した",
+  quota: "1 時間あたりの run 数の上限に達した",
+  stopped: "Ctrl-C で止めた",
+  aborted: "中断した",
+};
+
+export function formatLoop(r: AgentLoopResult, o: FormatOptions): string {
+  const min = Math.floor(r.elapsed_ms / 60_000);
+  const sec = Math.floor((r.elapsed_ms % 60_000) / 1000);
+  const lines = [
+    `${o.paint.bold(`loop ${r.loop_id}`)}  ${min}:${String(sec).padStart(2, "0")}  停止理由: ${STOP_LABEL[r.stopped_by]}`,
+    `  run      成功 ${r.runs.ok} / 失敗 ${r.runs.failed}`,
+    `  案       生成 ${r.ideas.generated} → 類似ゲート通過 ${r.ideas.passed_gate} → 選出 ${r.ideas.selected}（毎分 ${r.ideas.per_minute} 件）`,
+    `  モデル   呼び出し ${r.model_calls} / 失敗・切替 ${r.model_failures}`,
+  ];
+  if (r.warnings.length > 0) {
+    lines.push("", "警告（先頭 20 件）:", ...r.warnings.map((w) => `  ${w.stage}${w.model ? ` [${w.model}]` : ""}: ${w.message.slice(0, 160)}`));
+  }
+  if (r.ideas.selected > 0) {
+    const cli = o.surface === "cli";
+    lines.push(
+      "",
+      "次の一手:",
+      `  ${cli ? `${CLI} triage` : "/brainstorm-triage"}    ${o.paint.dim("# 選出案を仕分ける")}`,
+      ...(cli ? [`  ${CLI} report    ${o.paint.dim("# HTML で見比べる")}`] : []),
+    );
+  }
+  return lines.join("\n");
 }

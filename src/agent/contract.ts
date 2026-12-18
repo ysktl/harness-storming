@@ -10,6 +10,7 @@ export const SCHEMAS = {
   idea: "brainstorm.idea.v1",
   review: "brainstorm.review.v1",
   error: "brainstorm.error.v1",
+  loop: "brainstorm.loop.v1",
 } as const;
 
 export type ErrorCode =
@@ -18,7 +19,9 @@ export type ErrorCode =
   | "not_found" // idea_id / run_id が履歴に無い
   | "run_id_conflict" // 既存 run_id を別の条件で再利用しようとした
   | "run_failed" // すべての生成モデルが失敗した（記録は残る）
-  | "aborted"; // キャンセルされた
+  | "aborted" // キャンセルされた
+  | "forbidden" // principal の役割にその権限が無い（config/rbac.yaml）
+  | "quota_exceeded"; // principal の直近 1 時間の run 数が上限に達した
 
 export class AgentError extends Error {
   readonly code: ErrorCode;
@@ -114,6 +117,8 @@ export type AgentIdeaDetail = {
     seeds: Seed[];
     facets: FacetDraw;
     config_digest: string;
+    /** 実行した principal。記録が無い古い run は null。 */
+    actor: string | null;
   };
   reviews: AgentReview[];
 };
@@ -198,3 +203,18 @@ export function toAgentRunResult(record: RunRecord, reused: boolean): AgentRunRe
     ],
   };
 }
+
+export type LoopStopReason = "runs" | "duration" | "budget" | "failures" | "quota" | "stopped" | "aborted";
+
+export type AgentLoopResult = {
+  schema: typeof SCHEMAS.loop;
+  loop_id: string;
+  stopped_by: LoopStopReason;
+  elapsed_ms: number;
+  runs: { ok: number; failed: number; run_ids: string[] };
+  ideas: { generated: number; passed_gate: number; selected: number; per_minute: number };
+  model_calls: number;
+  model_failures: number;
+  warnings: AgentWarning[];
+  next_steps: string[];
+};

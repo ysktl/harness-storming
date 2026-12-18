@@ -37,10 +37,30 @@ export type HarnessConfig = {
     weights: { novelty: number; feasibility: number; impact: number };
   };
   embedding: { provider: "hash" | "openrouter"; model: string; dims: number };
+  routing: { fallback_models: string[]; cooldown_ms: Record<FailureKind, number> };
+  rate_limits: { max_wait_ms: number; providers: Record<string, RateLimitRule> & { default: RateLimitRule } };
+  loop: { concurrency: number; max_consecutive_failures: number; max_calls: number };
   data_dir: string;
 };
 
-export type Config = { harness: HarnessConfig; facets: FacetsConfig; seeds: SeedsConfig };
+/** モデル呼び出しの失敗の種類。種類ごとにそのモデルを冷却する時間が決まる。 */
+export type FailureKind = "rate_limited" | "exhausted" | "unavailable" | "transient";
+export const FAILURE_KINDS: readonly FailureKind[] = ["rate_limited", "exhausted", "unavailable", "transient"];
+
+export type RateLimitRule = { rpm: number; concurrency: number };
+
+export type Permission = "read" | "report" | "review" | "run" | "loop";
+export const PERMISSIONS: readonly Permission[] = ["read", "report", "review", "run", "loop"];
+
+export type PrincipalPolicy = { role: string; max_runs_per_hour: number | null };
+export type RbacConfig = {
+  roles: Record<string, Permission[]>;
+  principals: Record<string, PrincipalPolicy>;
+  /** principals に無い名前に使う。 */
+  default: PrincipalPolicy;
+};
+
+export type Config = { harness: HarnessConfig; facets: FacetsConfig; seeds: SeedsConfig; rbac: RbacConfig };
 
 export type Seed = { source: string; kind: SeedSource["kind"]; text: string };
 
@@ -89,6 +109,8 @@ export type RunRecord = {
   config_digest: string;
   ideas: IdeaRecord[];
   errors: RunError[];
+  /** 実行した principal。この項目が追加される前の履歴には無い。 */
+  actor?: string;
 };
 
 export type ReviewRecord = {
@@ -98,6 +120,8 @@ export type ReviewRecord = {
   /** 任意の短い理由。この項目が追加される前の履歴には無い。 */
   reason?: string;
   ts: string;
+  /** 採否を記録した principal。この項目が追加される前の履歴には無い。 */
+  actor?: string;
 };
 
 export type HistoryEvent = RunRecord | ReviewRecord;
@@ -110,7 +134,17 @@ export type ClusterCache = { embedder: string; built_at: string; clusters: Clust
 export type FacetStats = Record<string, { trials: number; reward: number }>;
 
 export type ChatPrompt = { system: string; user: string };
-export type LlmOptions = { temperature: number; maxTokens: number; signal?: AbortSignal };
+/** モデル切替の通知。failed は失敗して冷却に入ったモデル、served は実際に応答したモデル。 */
+export type LlmEvent =
+  | { kind: "failed"; model: string; failure: FailureKind; cooldownMs: number; message: string }
+  | { kind: "served"; requested: string; model: string };
+
+export type LlmOptions = {
+  temperature: number;
+  maxTokens: number;
+  signal?: AbortSignal;
+  onEvent?: (event: LlmEvent) => void;
+};
 
 export interface LlmClient {
   complete(model: string, prompt: ChatPrompt, options: LlmOptions): Promise<string>;

@@ -72,13 +72,20 @@ export class HistoryStore {
   review(
     ideaId: string,
     status: ReviewRecord["status"],
-    opts: { reason?: string; now?: Date } = {},
+    opts: { reason?: string; now?: Date; actor?: string } = {},
   ): RunRecord["ideas"][number] {
     const found = this.findIdea(ideaId);
     if (!found) throw new Error(`unknown idea_id: ${ideaId}`);
     const wasAccepted = found.idea.status === "accepted";
     const reason = opts.reason?.trim();
-    this.appendEvent({ type: "review", idea_id: ideaId, status, ...(reason ? { reason } : {}), ts: (opts.now ?? new Date()).toISOString() });
+    this.appendEvent({
+      type: "review",
+      idea_id: ideaId,
+      status,
+      ...(reason ? { reason } : {}),
+      ts: (opts.now ?? new Date()).toISOString(),
+      ...(opts.actor ? { actor: opts.actor } : {}),
+    });
     if (status === "accepted" && !wasAccepted) {
       this.saveStats(applyReward(this.loadStats(), found.run.facets, 1, 0));
     }

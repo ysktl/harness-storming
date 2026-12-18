@@ -10,11 +10,15 @@
  *   ツール brainstorm / search_ideas / get_idea / review_idea（エージェントから呼べる。定義は src/agent/tools.ts）
  *
  * LLM 呼び出しは ctx.modelRegistry.complete() を使うので、pi の認証・プロバイダ設定がそのまま効き、
- * temperature / maxTokens も harness.yaml の値で指定できる。
+ * temperature / maxTokens も harness.yaml の値で指定できる。その外側にモデル自動切替とレート制限を重ねる。
+ *
+ * 権限（config/rbac.yaml）: ツールは principal `agent`、スラッシュコマンドは BRAINSTORM_PRINCIPAL か OS のユーザ名。
  */
 import { fileURLToPath } from "node:url";
 import { createEmbedder } from "../../../src/adapters/embedder.ts";
 import { MockLlm } from "../../../src/adapters/llm.ts";
+import { buildLlmStack } from "../../../src/adapters/router.ts";
+import { AGENT_PRINCIPAL, type Actor, actorFor, authorize, humanPrincipal } from "../../../src/agent/authz.ts";
 import { AgentError } from "../../../src/agent/contract.ts";
 import { AGENT_TOOLS, runTool } from "../../../src/agent/tools.ts";
 import { brainstorm, getIdea, reviewIdea, searchIdeas } from "../../../src/agent/usecases.ts";
@@ -112,6 +116,19 @@ function storeFor(): { config: ReturnType<typeof loadConfig>; store: HistoryStor
   return { config, store: new HistoryStore(config.harness.data_dir) };
 }
 
+/** スラッシュコマンド（人が打つ）の principal。 */
+function humanActor(): Actor {
+  return actorFor(storeFor().config.rbac, humanPrincipal());
+}
+
+/** 冷却状態とレート制限の枠を、拡張が生きている間は呼び出しをまたいで共有する。 */
+const stacks = new WeakMap<ModelRegistry, LlmClient>();
+function routedLlm(registry: ModelRegistry, config: ReturnType<typeof loadConfig>): LlmClient {
+  let llm = stacks.get(registry);
+  if (!llm) stacks.set(registry, (llm = buildLlmStack(new PiRegistryLlm(registry), config.harness, { rateLimit: true }).llm));
+  return llm;
+}
+
 function runDepsFor(ctx: Ctx, opts: { mock: boolean; offline: boolean; signal?: AbortSignal; onProgress: (stage: string, msg: string) => void }): RunDeps {
   const { config, store } = storeFor();
   const embedder = createEmbedder(config.harness.embedding, async () => {
@@ -121,7 +138,7 @@ function runDepsFor(ctx: Ctx, opts: { mock: boolean; offline: boolean; signal?: 
   });
   return {
     config,
-    llm: opts.mock ? new MockLlm() : new PiRegistryLlm(ctx.modelRegistry),
+    llm: opts.mock ? new MockLlm() : routedLlm(ctx.modelRegistry, config),
     embedder,
     store,
     ...(opts.mock || opts.offline ? {} : { fetchFeed: httpFeedFetcher }),
@@ -177,7 +194,7 @@ export default function brainstormExtension(pi: PiApi) {
       try {
         const inv = parseCommandArgs(args);
         const deps = runDepsFor(ctx, { mock: inv.mock, offline: inv.offline, ...(ctx.signal ? { signal: ctx.signal } : {}), onProgress: statusUpdater(ctx) });
-        const result = await brainstorm({ ...(inv.theme ? { theme: inv.theme } : {}), ...(inv.runId ? { run_id: inv.runId } : {}), offline: inv.offline }, deps);
+        const result = await brainstorm({ ...(inv.theme ? { theme: inv.theme } : {}), ...(inv.runId ? { run_id: inv.runId } : {}), offline: inv.offline }, deps, humanActor());
         show(ctx, formatRun(result, fmtFor(deps.store)), result);
       } catch (e) {
         fail(ctx, "brainstorm", e);
@@ -198,7 +215,7 @@ export default function brainstormExtension(pi: PiApi) {
       const reason = reasonWords.join(" ");
       try {
         const store = storeFor().store;
-        const r = reviewIdea({ idea_id: ideaId, verdict, ...(reason ? { reason } : {}) }, store);
+        const r = reviewIdea({ idea_id: ideaId, verdict, ...(reason ? { reason } : {}) }, store, humanActor());
         if (ctx.hasUI) ctx.ui.notify(formatReview(r, fmtFor(store)), "info");
         else process.stdout.write(`${formatReview(r, fmtFor(store))}\n`);
       } catch (e) {
@@ -217,7 +234,7 @@ export default function brainstormExtension(pi: PiApi) {
       try {
         const store = storeFor().store;
         const run = args.trim();
-        const summary = await triage(store, run ? { run } : {}, dialogDecider(ctx, fmtFor(store)));
+        const summary = await triage(store, run ? { run } : {}, dialogDecider(ctx, fmtFor(store)), humanActor());
         ctx.ui.notify(formatTriageSummary(summary), "info");
       } catch (e) {
         fail(ctx, "brainstorm-triage", e);
@@ -229,6 +246,7 @@ export default function brainstormExtension(pi: PiApi) {
     description: "Search past ideas: /brainstorm-search <keywords>",
     handler: async (args, ctx) => {
       try {
+        authorize(humanActor(), "read");
         const store = storeFor().store;
         const query = args.trim();
         const result = searchIdeas({ ...(query ? { query } : {}), limit: 20 }, store);
@@ -243,6 +261,7 @@ export default function brainstormExtension(pi: PiApi) {
     description: "Show one idea with its provenance: /brainstorm-show <idea_id>",
     handler: async (args, ctx) => {
       try {
+        authorize(humanActor(), "read");
         const store = storeFor().store;
         const detail = getIdea({ idea_id: args.trim() }, store);
         show(ctx, formatDetail(detail, fmtFor(store)), detail);
@@ -269,8 +288,10 @@ export default function brainstormExtension(pi: PiApi) {
           onUpdate?.({ content: [{ type: "text", text: `[${stage}] ${msg}`.slice(0, 200) }], details: { stage } });
         };
         try {
+          const { config, store } = storeFor();
           const outcome = await runTool(tool, params, {
-            store: storeFor().store,
+            store,
+            actor: actorFor(config.rbac, AGENT_PRINCIPAL),
             runDeps: () => runDepsFor(ctx, { mock: false, offline: false, ...(signal ? { signal } : {}), onProgress }),
           });
           return {
