@@ -1,23 +1,32 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmbedder } from "./adapters/embedder.ts";
 import { MockLlm, PiCliLlm } from "./adapters/llm.ts";
 import { loadConfig } from "./harness/config.ts";
-import { AgentError, type AgentErrorResult, type AgentIdeaDetail, type AgentRunResult, type AgentSearchResult, toErrorResult } from "./agent/contract.ts";
+import { parse as parseYaml } from "yaml";
+import { AgentError, type AgentErrorResult, toErrorResult } from "./agent/contract.ts";
 import { brainstorm, getIdea, reviewIdea, searchIdeas } from "./agent/usecases.ts";
 import { refreshClusters, type RunDeps } from "./harness/runner.ts";
 import type { Seed } from "./harness/types.ts";
 import { httpFeedFetcher } from "./layers/seed_sampler.ts";
 import { HistoryStore } from "./storage/history.ts";
+import { colorEnabled, type FormatOptions, formatDetail, formatReview, formatRun, formatSearch, makePaint, makeShortener } from "./ui/format.ts";
+import { progressPrinter } from "./ui/progress.ts";
+import { buildReport } from "./ui/report.ts";
+import { formatTriageSummary, terminalDecider, triage } from "./ui/triage.ts";
 
 const USAGE = `Usage:
-  node src/cli.ts run [--theme T] [--constraint C]... [--audience A] [--run-id ID] [--mock] [--offline] [--replay-seeds RUN_ID] [--json]
+  node src/cli.ts run [--brief FILE] [--theme T] [--constraint C]... [--audience A] [--run-id ID] [--mock] [--offline] [--replay-seeds RUN_ID] [--json]
   node src/cli.ts search [--query Q] [--theme T] [--tag TAG] [--status S]... [--min-score X] [--run-id ID] [--limit N] [--cursor C] [--json]
   node src/cli.ts show <idea_id> [--json]
   node src/cli.ts review <idea_id> accept|reject [--reason TEXT] [--json]
+  node src/cli.ts triage [--run-id ID]
+  node src/cli.ts report [--run-id ID] [--out FILE]
   node src/cli.ts history [--limit N]
   node src/cli.ts clusters [--refresh]
 
@@ -27,6 +36,13 @@ Examples:
   node src/cli.ts search --query "当番" --status pending --status accepted --json
   node src/cli.ts show my-run-01:3 --json
   node src/cli.ts review my-run-01:3 accept --reason "cheap to pilot"
+  node src/cli.ts run --brief briefs/example.yaml   # theme/constraints/audience from YAML; flags override, --constraint adds
+  node src/cli.ts triage --run-id latest            # accept/reject pending ideas one key at a time
+  node src/cli.ts report                            # write a self-contained HTML file of the history
+
+Idea ids:
+  Full ids ("<run_id>:3"), a unique run_id prefix ("9de84901:3") and the newest run ("latest:3") are accepted.
+  --run-id in search/triage/report also accepts a prefix or "latest".
 
 Common options:
   --json       print only JSON to stdout (schemas brainstorm.{run,search,idea,review,error}.v1); progress goes to stderr
@@ -51,6 +67,8 @@ const { values, positionals } = parseArgs({
     "min-score": { type: "string" },
     cursor: { type: "string" },
     reason: { type: "string" },
+    brief: { type: "string" },
+    out: { type: "string" },
     mock: { type: "boolean", default: false },
     offline: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
@@ -104,59 +122,24 @@ function num(flag: string, v: string | undefined): number | undefined {
   return n;
 }
 
-function scoreLine(s: { total: number; novelty: number; feasibility: number; impact: number } | null, maxSim: number): string {
-  return s
-    ? `  est. total ${s.total.toFixed(2)}  novelty ${s.novelty.toFixed(2)}  feasibility ${s.feasibility.toFixed(2)}  impact ${s.impact.toFixed(2)}  maxSim ${maxSim.toFixed(2)}`
-    : `  (not scored)  maxSim ${maxSim.toFixed(2)}`;
+function fmt(stream: { isTTY?: boolean } = process.stdout): FormatOptions {
+  return { paint: makePaint(colorEnabled(stream)), short: makeShortener(store.loadRuns().map((r) => r.run_id)), surface: "cli" };
 }
 
-function formatRun(r: AgentRunResult): string {
-  const lines = [
-    `run_id: ${r.run_id}${r.reused ? "  (stored result; no new model calls)" : ""}`,
-    ...(r.request.constraints.length > 0 ? [`constraints: ${r.request.constraints.join(" / ")}`] : []),
-    ...(r.request.audience ? [`audience: ${r.request.audience}`] : []),
-    `seeds: ${r.seeds.map((s) => `[${s.source}] ${s.text}`).join(" | ")}`,
-    `facets: ${r.facets.target} / ${r.facets.intervention} / ${r.facets.constraint} / ${r.facets.operator}`,
-    `ideas: ${r.counts.generated} generated, ${r.counts.repelled} repelled, ${r.counts.not_viable} not viable`,
-    "",
-  ];
-  for (const i of r.selected) {
-    const c = i.content;
-    lines.push(
-      `${i.evaluation.is_wildcard ? "[WILDCARD] " : ""}${c.title}  (${i.idea_id})`,
-      `  ${c.summary}`,
-      `  誰の: ${c.who} / どのコスト: ${c.cost} / どう: ${c.how}`,
-      scoreLine(i.evaluation.estimated_scores, i.evaluation.max_similarity_to_history),
-      "",
-    );
+/** --brief の YAML を読む。中身の検証は brainstorm と同じユースケース層に任せる。 */
+function readBrief(path: string): Record<string, unknown> {
+  let raw: unknown;
+  try {
+    raw = parseYaml(readFileSync(path, "utf8"));
+  } catch (e) {
+    throw new AgentError("invalid_input", `cannot read brief ${path}: ${e instanceof Error ? e.message : String(e)}`, { field: "brief" });
   }
-  if (r.warnings.length > 0) lines.push(`warnings: ${r.warnings.map((w) => `${w.stage}${w.model ? `[${w.model}]` : ""}: ${w.message}`).join("; ")}`);
-  return lines.join("\n").trimEnd();
-}
-
-function formatSearch(r: AgentSearchResult): string {
-  const lines = r.items.map(
-    (i) => `${i.status.padEnd(8)} ${i.is_wildcard ? "W " : "  "}${(i.estimated_total ?? NaN).toFixed(2).padStart(4)}  ${i.idea_id}  ${i.title}`,
-  );
-  lines.push(`(${r.items.length} of ${r.total})${r.next_cursor ? `  next: --cursor ${r.next_cursor}` : ""}`);
-  return lines.join("\n");
-}
-
-function formatDetail(d: AgentIdeaDetail): string {
-  const { idea, provenance: p } = d;
-  const c = idea.content;
-  return [
-    `${c.title}  (${idea.idea_id}, ${idea.status}${idea.evaluation.reject_reason ? `: ${idea.evaluation.reject_reason}` : ""})`,
-    `  ${c.summary}`,
-    `  仕組み: ${c.mechanism}`,
-    `  誰の: ${c.who} / どのコスト: ${c.cost} / どう: ${c.how}`,
-    `  tags: ${c.tags.join(", ")}`,
-    scoreLine(idea.evaluation.estimated_scores, idea.evaluation.max_similarity_to_history),
-    `run ${idea.run_id} at ${p.run_ts} by ${idea.evaluation.generated_by}; theme: ${p.theme ?? "(none)"}`,
-    `  facets: ${p.facets.target} / ${p.facets.intervention} / ${p.facets.constraint} / ${p.facets.operator}`,
-    `  seeds: ${p.seeds.map((s) => `[${s.source}] ${s.text}`).join(" | ")}`,
-    ...d.reviews.map((r) => `review ${r.ts}: ${r.status}${r.reason ? ` — ${r.reason}` : ""}`),
-  ].join("\n");
+  if (raw === null || raw === undefined) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new AgentError("invalid_input", `brief ${path} must be a YAML mapping`, { field: "brief" });
+  const brief = raw as Record<string, unknown>;
+  // --constraint はブリーフの制約に追加するので、ここで配列であることだけ確かめる（要素の検証はユースケース層）。
+  if (brief.constraints !== undefined && !Array.isArray(brief.constraints)) throw new AgentError("invalid_input", `brief ${path}: constraints must be a list`, { field: "constraints" });
+  return brief;
 }
 
 async function run(): Promise<number> {
@@ -166,11 +149,13 @@ async function run(): Promise<number> {
     embedder,
     store,
     ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }),
-    onProgress: (stage, msg) => process.stderr.write(`[${stage}] ${msg}\n`),
+    onProgress: progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)),
   };
+  const brief = values.brief !== undefined ? readBrief(values.brief) : {};
   const params = {
+    ...brief,
     ...(values.theme !== undefined ? { theme: values.theme } : {}),
-    ...(values.constraint ? { constraints: values.constraint } : {}),
+    ...(values.constraint ? { constraints: [...((brief.constraints as unknown[] | undefined) ?? []), ...values.constraint] } : {}),
     ...(values.audience !== undefined ? { audience: values.audience } : {}),
     ...(values["run-id"] !== undefined ? { run_id: values["run-id"] } : {}),
     ...(values.offline ? { offline: true } : {}),
@@ -180,7 +165,8 @@ async function run(): Promise<number> {
     replaySeeds = store.loadRuns().find((r) => r.run_id === values["replay-seeds"])?.seeds;
     if (!replaySeeds) throw new AgentError("not_found", `run not found: ${values["replay-seeds"]}`, { field: "replay-seeds" });
   }
-  return emit(await brainstorm(params, deps, replaySeeds ? { replaySeeds } : {}), formatRun);
+  const result = await brainstorm(params, deps, replaySeeds ? { replaySeeds } : {});
+  return emit(result, (r) => formatRun(r, fmt()));
 }
 
 function search(): number {
@@ -194,17 +180,65 @@ function search(): number {
     ...(values.limit !== undefined ? { limit: num("limit", values.limit) } : {}),
     ...(values.cursor !== undefined ? { cursor: values.cursor } : {}),
   };
-  return emit(searchIdeas(params, store), formatSearch);
+  return emit(searchIdeas(params, store), (r) => formatSearch(r, fmt()));
 }
 
 function show(): number {
-  return emit(getIdea({ idea_id: positionals[1] }, store), formatDetail);
+  return emit(getIdea({ idea_id: positionals[1] }, store), (d) => formatDetail(d, fmt()));
 }
 
 function review(): number {
   const [ideaId, verdict] = positionals.slice(1);
   const r = reviewIdea({ idea_id: ideaId, verdict, ...(values.reason !== undefined ? { reason: values.reason } : {}) }, store);
-  return emit(r, (x) => `${x.idea_id}: ${x.status} — ${x.title}`);
+  return emit(r, (x) => formatReview(x, fmt()));
+}
+
+function rejectJson(command: string): void {
+  if (values.json) throw new AgentError("invalid_input", `${command} has no --json output; use search/show/review for JSON`, { field: "json" });
+}
+
+/** 1 行ずつ読む関数。TTY でなくても標準入力から読めるので、テストやスクリプトから流し込める。 */
+function lineReader(): { read: (prompt: string) => Promise<string | null>; close: () => void } {
+  const rl = createInterface({ input: process.stdin, terminal: false });
+  const lines = rl[Symbol.asyncIterator]();
+  return {
+    read: async (prompt) => {
+      process.stdout.write(prompt);
+      const next = await lines.next();
+      if (next.done) {
+        process.stdout.write("\n");
+        return null;
+      }
+      if (!process.stdin.isTTY) process.stdout.write(`${next.value}\n`);
+      return next.value;
+    },
+    close: () => rl.close(),
+  };
+}
+
+async function triageCommand(): Promise<number> {
+  rejectJson("triage");
+  const io = lineReader();
+  try {
+    const summary = await triage(store, values["run-id"] !== undefined ? { run: values["run-id"] } : {}, terminalDecider(io.read, (t) => process.stdout.write(`${t}\n`), fmt()));
+    process.stdout.write(`\n${formatTriageSummary(summary)}\n`);
+    return 0;
+  } finally {
+    io.close();
+  }
+}
+
+function report(): number {
+  rejectJson("report");
+  const now = new Date();
+  const { html, runs, ideas } = buildReport(store, { ...(values["run-id"] !== undefined ? { run: values["run-id"] } : {}), now });
+  if (runs === 0 && values["run-id"] !== undefined) throw new AgentError("not_found", `run not found: ${values["run-id"]}`, { field: "run-id" });
+  const stamp = now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 13);
+  const out = resolve(values.out ?? join(config.harness.data_dir, "reports", `brainstorm-${stamp}.html`));
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, html);
+  process.stdout.write(`${out}\n${runs} run・${ideas} 件を書き出しました。\n`);
+  return 0;
 }
 
 function history(): number {
@@ -240,6 +274,10 @@ async function main(): Promise<number> {
       return show();
     case "review":
       return review();
+    case "triage":
+      return triageCommand();
+    case "report":
+      return report();
     case "history":
       return history();
     case "clusters":

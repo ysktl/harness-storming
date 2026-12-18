@@ -67,6 +67,7 @@ export type AgentWarning = { stage: string; model?: string; message: string };
 export type AgentRunResult = {
   schema: typeof SCHEMAS.run;
   run_id: string;
+  run_ts: string;
   /** true なら既存 run を返しただけで、モデル呼び出しも履歴追加もしていない。 */
   reused: boolean;
   request: { theme: string | null; constraints: string[]; audience: string | null };
@@ -176,6 +177,7 @@ export function toAgentRunResult(record: RunRecord, reused: boolean): AgentRunRe
   return {
     schema: SCHEMAS.run,
     run_id: record.run_id,
+    run_ts: record.ts,
     reused,
     request: { theme: record.theme, constraints: record.constraints ?? [], audience: record.audience ?? null },
     seeds: record.seeds,

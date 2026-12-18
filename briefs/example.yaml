@@ -1,0 +1,7 @@
+# node src/cli.ts run --brief briefs/example.yaml
+# キーは brainstorm ツールの入力と同じ（theme / constraints / audience / run_id / offline）。
+theme: 地方の移動
+constraints:
+  - スマホ不要
+  - 予算10万円以内
+audience: 一人暮らしの高齢者

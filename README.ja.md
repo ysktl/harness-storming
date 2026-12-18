@@ -46,35 +46,53 @@ node src/cli.ts run --json                # 結果を JSON で出力（スキー
 node src/cli.ts run --theme "地方の移動" \
   --constraint "スマホ不要" --constraint "予算10万円以内" \
   --audience "一人暮らしの高齢者"
+
+# 繰り返し使う依頼は YAML のブリーフにしておく（キーは brainstorm ツールと同じ）
+node src/cli.ts run --brief briefs/example.yaml
 ```
+
+ブリーフを使うときは、コマンドラインのフラグが優先されます。`--constraint` はブリーフの制約に追加されます。例は [briefs/example.yaml](briefs/example.yaml) を参照してください。
 
 出力例:
 
 ```text
-run_id: live-cli-1
-seeds: [rss:news-nhk] 台風13号 影響は長時間続く … | [statistics] 公立小中学校の教員の多くが月 45 時間超の時間外勤務
-facets: 副業で小規模に事業を回す個人 / 共有・相互扶助に置き換える / 人口 5,000 人未満の地域 / 反転（前提や主客を逆にする）
-ideas: 15 generated, 0 repelled, 0 not viable
+run 9de84901  2026-12-18 18:29   テーマ: なし
+  シード    [rss:news-nhk] 台風13号 影響は長時間続く … | [statistics] …
+  発散軸    対象 … / 介入 … / 制約 … / 思考 …
+  生成 15 件 → 類似で棄却 0 / 成立条件不足 2 / 選出 4
 
-子育てタスク共有カレンダー  (live-cli-1:7)
-  …
-  誰の: 子育て中の事業主と非子育て層 / どのコスト: 時間 / どう: …
-  total 0.69  novelty 0.59  feasibility 0.70  impact 0.80  maxSim 0.22
+ 1. 子育てタスク共有カレンダー  9de84901:7  pending
+    …
+    誰の　 子育て中の事業主と非子育て層
+    コスト 時間
+    どう　 …
+    推定 0.69（新規性 0.59・実現性 0.70・インパクト 0.80）  過去案との類似 0.22
 
-[WILDCARD] 互い天候緩衡貯蓄サークル  (live-cli-1:2)
-  …
+ W. [ワイルドカード] 互い天候緩衡貯蓄サークル  9de84901:2  pending
+    …
+
+次の一手:
+  node src/cli.ts triage --run-id 9de84901    # 選出案を仕分ける
+  node src/cli.ts report --run-id 9de84901    # HTML で見る
 ```
 
-無料モデルでは 1 回の実行に数分かかります。進行状況は標準エラーに表示されます。
+スコアは採点モデルによる推定値です。無料モデルでは 1 回の実行に数分かかります。進行状況は標準エラーに表示され、端末では `[3/5 生成] … (1:42)` のように段階の番号と経過時間が出ます。
+
+### 案の ID
+
+案は `9de84901:7`（run ID の先頭と案の番号）のような短縮 ID で表示されます。どのコマンドも、完全な ID、run ID の一意な前方一致、直近の run を指す `latest:<番号>` を受け付けます。`search`・`triage`・`report` の `--run-id` も前方一致と `latest` を使えます。
 
 ### 採否をつける
 
 選ばれた案は `pending` で保存されます。良い案を `accept` すると、その実行で使われた発散軸が次回から選ばれやすくなります。
 
 ```bash
-node src/cli.ts review live-cli-1:7 accept --reason "小さく試せる"
-node src/cli.ts review live-cli-1:2 reject
+node src/cli.ts triage                     # 未レビューの案を順に仕分ける
+node src/cli.ts triage --run-id latest     # 直近の run だけ
+node src/cli.ts review 9de84901:7 accept --reason "小さく試せる"   # 1 件ずつ記録する
 ```
+
+`triage` は案を 1 件ずつ表示します。`a`（accept）か `r`（reject）を押すと理由を尋ねられます（空 Enter で省略）。`s` で飛ばし、`d` でシード・発散軸・採点の内訳を表示し、`q` で終了します。判断はその場で保存されるので、途中でやめても失われません。判断を変えたいときは、もう一度 `review` します。
 
 ### 履歴と飽和クラスタを見る
 
@@ -82,8 +100,18 @@ node src/cli.ts review live-cli-1:2 reject
 node src/cli.ts history --limit 5     # 直近の実行と選出案
 node src/cli.ts clusters --refresh    # よく出る型（次回の禁止パターン）
 node src/cli.ts search --query "育児" --min-score 0.6   # 過去の案を検索（モデルは呼ばない）
-node src/cli.ts show live-cli-1:7     # 案の全文・シード・発散軸・採点・採否の記録
+node src/cli.ts show latest:7         # 案の全文・シード・発散軸・採点・採否の記録
 ```
+
+### HTML で共有する
+
+```bash
+node src/cli.ts report                       # 全履歴 → data/reports/brainstorm-<日時>.html
+node src/cli.ts report --run-id latest       # 1 run だけ
+node src/cli.ts report --out ideas.html      # 出力先を指定
+```
+
+レポートは外部リソースに依存しない 1 つの HTML ファイルなので、オフラインで開いたり人に渡したりできます。キーワードと状態で絞り込む欄と、各案の `review` コマンドをコピーするボタンがあります。レポートを作っても履歴は変わりません。
 
 `search` は既定で `pending` と `accepted` の案だけを返します。棄却された候補も見るときは `--status rejected` を加えます。
 
@@ -116,6 +144,9 @@ pi の中で次のコマンドが使えます。
 |---|---|
 | `/brainstorm [テーマ] [--run-id ID] [--mock] [--offline]` | パイプラインを実行し、結果を表示する |
 | `/brainstorm-review <idea_id> accept\|reject [理由]` | 採否を記録する |
+| `/brainstorm-triage [run]` | 未レビューの案をダイアログで 1 件ずつ仕分ける |
+| `/brainstorm-search <キーワード>` | 過去の案を検索する |
+| `/brainstorm-show <idea_id>` | 1 件の案を来歴付きで表示する |
 
 エージェントからは次のツールを呼べます。どれも CLI の `--json` と同じ JSON を返し、エラーは `brainstorm.error.v1` として返します。
 
