@@ -231,7 +231,7 @@ The design is in [`docs/security-throughput-plan.md`](docs/security-throughput-p
 
 The pi tools that the model calls always act as the principal `agent` (role `operator`, 10 runs per hour by default). The CLI and pi slash commands act as `$BRAINSTORM_PRINCIPAL`, or the OS user name. Names not listed get the `default` role, which is `admin` for local use. Runs and reviews record the principal as `actor`. Principals are asserted by whoever starts the process. They are not authenticated, so on a shared machine set `default` to `viewer` and fix `BRAINSTORM_PRINCIPAL` in the launcher.
 
-**Container sandbox.** `compose.yaml` runs the CLI as a non-root user with a read-only root file system, no Linux capabilities, `no-new-privileges`, and limits on processes, memory and CPU. Only `data/` is writable (`BRAINSTORM_DATA` selects another directory), `config/` is mounted read-only, and the API key comes from a secret file. The app container sits on an internal network with no route out; outgoing traffic goes through `egress-proxy`, which allows only `EGRESS_ALLOW` (default `openrouter.ai`) and the RSS hosts in `config/seeds.yaml`, and logs every decision. Inside the container, Node's permission model limits reads to the app and pi's package, and writes to `data/` and a temporary home. pi inherits the same limits. The pi subprocess only receives allow-listed environment variables, so other credentials on the host are not passed to it.
+**Container sandbox.** `compose.yaml` runs the CLI as a non-root user with a read-only root file system, no Linux capabilities, `no-new-privileges`, and limits on processes, memory and CPU. Only `data/` is writable (`BRAINSTORM_DATA` selects another directory), `config/` is mounted read-only, and the API key comes from a secret file. The app container sits on an internal network with no route out; outgoing traffic goes through `egress-proxy`, which allows only `EGRESS_ALLOW` (default `openrouter.ai` and the host's ollama) and the RSS hosts in `config/seeds.yaml`, and logs every decision. Inside the container, Node's permission model limits reads to the app and pi's package, and writes to `data/` and a temporary home. pi inherits the same limits. The pi subprocess only receives allow-listed environment variables, so other credentials on the host are not passed to it.
 
 ```bash
 mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
@@ -248,6 +248,8 @@ podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
 ```
 
 If you ran an earlier version that created a pod, run `podman-compose down` once first.
+
+**Using ollama from the container.** ollama runs on the host (the GPU is not passed into the container). The container calls `host.docker.internal:11434` through `egress-proxy`; set `OLLAMA_PORT` to use another port. If the host's ollama listens only on `127.0.0.1`, the container cannot reach it (`cannot reach ollama`). Make it also listen on an address the bridge can reach. For example, run `sudo systemctl edit ollama`, add `Environment="OLLAMA_HOST=0.0.0.0:11434"`, and run `sudo systemctl restart ollama`. `0.0.0.0` also opens ollama to your LAN, so restrict it with a firewall or bind a specific host address if needed. Without OpenRouter, the secret can be an empty file (`mkdir -p secrets && touch secrets/openrouter_api_key`).
 
 Cooldowns are saved in `data/model_health.json`, so a model that returned 402 is skipped by later processes too. Updates to `facet_stats.json` are locked, so several `loop` processes can share one history.
 
