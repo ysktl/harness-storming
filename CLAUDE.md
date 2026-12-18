@@ -1,0 +1,28 @@
+# pi Auto-Brainstorming Harness
+
+pi を基盤に、外部シード → 発散軸の直交サンプリング → 生成と履歴への反発 → 評価・記録の 4 層でブレインストーミングを全自動実行するハーネス。
+
+- 仕様: `pi_auto_brainstorming_harness_claude_code_spec.md`
+- 設計と実装計画: `docs/plan.md`
+
+## 実行
+
+```bash
+npm install
+npm test                                    # node --test（モック LLM・ハッシュ埋め込み、ネットワーク不要）
+npm run typecheck                           # tsc --noEmit
+node src/cli.ts run --mock --offline        # オフライン通し実行
+node src/cli.ts run [--theme T] [--run-id ID]   # pi -p 経由で実モデル
+node src/cli.ts review <idea_id> accept|reject
+pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm-review, brainstorm ツール
+```
+
+## 構成と約束事
+
+- Node 24+ の型ストリップで `.ts` を直接実行する。erasable syntax のみ（enum / namespace / パラメータプロパティ禁止）。import は `.ts` 拡張子付き。
+- コア（`src/harness`, `src/layers`, `src/storage`）は `LlmClient` / `Embedder` インターフェースだけに依存する。pi 固有コードは `src/adapters/llm.ts`（`PiCliLlm`）と `.pi/extensions/brainstorm/`（`PiRegistryLlm`）に閉じる。
+- 設定（`config/*.yaml`）と LLM 出力の検証は境界（`config.ts`, `generator.ts` の `extractJsonArray`/`normalizeIdea`）でだけ行う。
+- プロンプトは `src/prompts/*.md`。先頭の `<!-- step: … -->` マーカーは `MockLlm` が役割判定に使うので消さない。
+- `data/` は実行時生成物（gitignore）。`history.jsonl` は追記専用で、`review` イベントを読み込み時に畳み込む。
+- 成立条件（who / cost / how）チェックは `evaluator.ts` の `checkViability()` で固定。設定で外せるようにしない。
+- temperature は設定読み込み時に 1.2 を上限として拒否する。多様性はシードと軸で稼ぐ。

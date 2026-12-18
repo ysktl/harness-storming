@@ -1,0 +1,38 @@
+# ハーネス全体設定
+generator_models:              # 異種モデル生成。pi のモデル ID（provider/model）
+  - openrouter/nvidia/nemotron-3.5-lightning:free
+  - openrouter/openrouter/free   # 出力上限 4.1K。CLI 経路（max_tokens 指定不可）では 15 案で打ち切られることがある
+critic_model: openrouter/nvidia/nemotron-3.5-lightning:free
+scorer_model: openrouter/nvidia/nemotron-3.5-lightning:free
+temperature: 0.9               # 上げすぎない（上限 1.2）。多様性はシードと軸で稼ぐ
+max_tokens: 4000
+ideas_per_model: 15
+llm_retries: 2
+llm_timeout_ms: 180000
+
+similarity_threshold: 0.82     # これ以上似ている案は棄却（Exclusion）
+history_window: 0              # 0 = 全履歴と比較。N > 0 なら直近 N 件
+min_candidates: 6              # 通過候補がこれ未満なら critic で再発散
+critic_rounds: 1
+
+clusters:
+  threshold: 0.6               # 貪欲リーダー法でクラスタに入れる類似度
+  min_size: 3                  # この件数以上を飽和クラスタとみなす
+  top_m: 5                     # 禁止タグとして渡す飽和クラスタ数
+static_anti_patterns:          # 既知の飽和パターン（常に禁止タグに含める）
+  - SaaS 化
+  - ポイント還元
+  - AI チャットボット化
+  - マッチングアプリ化
+
+selection:
+  top_k: 3
+  wildcards: 1
+  weights: { novelty: 0.4, feasibility: 0.3, impact: 0.3 }
+
+embedding:
+  provider: hash               # hash | openrouter
+  model: openai/text-embedding-3-small   # provider=openrouter のときのみ使用
+  dims: 512                    # provider=hash の次元
+
+data_dir: data
