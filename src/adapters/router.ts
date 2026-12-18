@@ -11,7 +11,7 @@ const PATTERNS: [FailureKind, RegExp][] = [
   ["rate_limited", /\b429\b|rate.?limit|too many requests/i],
   ["exhausted", /\b402\b|insufficient|credit|quota/i],
   ["unavailable", /\b404\b|model not found|not found in pi registry|no endpoints/i],
-  ["transient", /\b5\d\d\b|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|overloaded|empty response/i],
+  ["transient", /\b5\d\d\b|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|connection error|ENOTFOUND|EAI_AGAIN|overloaded|empty response|output token limit|truncated/i],
 ];
 
 /** 失敗をエラーメッセージで分類する。どれにも当たらなければ null（切り替えずにそのまま投げる）。 */
@@ -25,7 +25,14 @@ function retryAfterMs(error: unknown): number | null {
   return m ? Number(m[1]) * 1000 : null;
 }
 
-export class AllModelsCoolingError extends Error {}
+/** どのモデルも冷却中。retryAfterMs は最初に明けるまでの時間で、withRetry はそれまで待ってから呼び直す。 */
+export class AllModelsCoolingError extends Error {
+  readonly retryAfterMs: number;
+  constructor(message: string, retryAfterMs: number) {
+    super(message);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
 
 const AUTH_FAILURE = /\b401\b|invalid api key|unauthori[sz]ed/i;
 
@@ -93,7 +100,8 @@ export class RoutedLlm implements LlmClient {
     }
     const wait = Math.min(...chain.map((m) => (this.coolUntil.get(m) ?? 0) - this.now()));
     const cause = lastError instanceof Error ? `; last error: ${lastError.message}` : "";
-    throw new AllModelsCoolingError(`all models cooling down (next in ${Math.max(0, Math.ceil(wait / 1000))}s): ${chain.join(", ")}${cause}`);
+    const waitMs = Math.max(0, wait);
+    throw new AllModelsCoolingError(`all models cooling down (next in ${Math.ceil(waitMs / 1000)}s): ${chain.join(", ")}${cause}`, waitMs);
   }
 }
 

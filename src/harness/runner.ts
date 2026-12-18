@@ -107,8 +107,15 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
   const rng = new Rng(runId);
   const state = new RunState(runId, deps.onProgress);
   const llmOpts: LlmOptions = { temperature: h.temperature, maxTokens: h.max_tokens, ...(deps.signal ? { signal: deps.signal } : {}) };
-  const retry = <T>(fn: () => Promise<T>) =>
-    withRetry(fn, { retries: h.llm_retries, ...(deps.retryDelayMs !== undefined ? { baseDelayMs: deps.retryDelayMs } : {}), ...(deps.signal ? { signal: deps.signal } : {}) });
+  /** 呼び直すたびに理由を進捗に出す。黙って待つと止まったように見える。 */
+  const retry = <T>(model: string, fn: () => Promise<T>) =>
+    withRetry(fn, {
+      retries: h.llm_retries,
+      ...(deps.retryDelayMs !== undefined ? { baseDelayMs: deps.retryDelayMs, maxRetryAfterMs: deps.retryDelayMs } : {}),
+      ...(deps.signal ? { signal: deps.signal } : {}),
+      onRetry: (e, attempt, delayMs) =>
+        state.log(`retry ${attempt}/${h.llm_retries} [${model}] in ${Math.round(delayMs / 1000)}s: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`),
+    });
 
   // 1. 外部シード層
   state.enter("seed");
@@ -174,11 +181,11 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
   };
 
   // 生成モデルは並列に呼び、類似度ゲートは設定の順に通す（結果が完了順に依存しない）。
-  state.enter("generate");
+  state.enter("generate", `waiting for ${h.generator_models.length} models: ${h.generator_models.join(", ")}`);
   const generated = await Promise.allSettled(
     h.generator_models.map(async (model) => {
       const t = tracked(model);
-      const { ideas } = await retry(() => generateIdeas(llm, model, ctx, t.opts));
+      const { ideas } = await retry(model, () => generateIdeas(llm, model, ctx, t.opts));
       return { model: t.served.model, ideas };
     }),
   );
@@ -197,7 +204,7 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
     try {
       const existing = pool.filter((p) => p.reject === null).map((p) => p.idea);
       const t = tracked(h.critic_model);
-      const { ideas } = await retry(() => criticDiverge(llm, h.critic_model, ctx, existing, t.opts));
+      const { ideas } = await retry(h.critic_model, () => criticDiverge(llm, h.critic_model, ctx, existing, t.opts));
       await admit([{ model: t.served.model, ideas }]);
     } catch (e) {
       state.recordError(e, h.critic_model);
@@ -216,7 +223,7 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
   if (scoringPointless && candidates.length > 0) state.log(`scoring skipped: all ${candidates.length} candidates are selected anyway`);
   if (candidates.length > 0 && !scoringPointless) {
     try {
-      raw = await retry(() => scoreIdeas(llm, h.scorer_model, candidates, facets.constraint, tracked(h.scorer_model).opts));
+      raw = await retry(h.scorer_model, () => scoreIdeas(llm, h.scorer_model, candidates, facets.constraint, tracked(h.scorer_model).opts));
     } catch (e) {
       state.recordError(e, h.scorer_model);
     }

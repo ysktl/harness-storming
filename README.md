@@ -280,7 +280,8 @@ Delete `data/` to start without history. Use `--data <dir>` to keep separate his
 | `error (environment): pi was not found` | The image was built without pi. Rebuild it: `docker compose build brainstorm`. |
 | `authentication failed … check the API key` | The key in `secrets/openrouter_api_key` is wrong. Runs stop without retrying or switching models. |
 | `error (forbidden)` / `error (quota_exceeded)` | The principal lacks the permission or used up its hourly runs. See `config/rbac.yaml`. |
-| `Response was truncated` | The model's output limit was reached. Reduce `ideas_per_model` or run from the pi extension to apply `max_tokens`. |
+| `Response was truncated` | The model's output limit was reached. The run switches to the next fallback model. To stop it happening, reduce `ideas_per_model` or run from the pi extension to apply `max_tokens`. |
+| `timed out after 180s` / `still waiting for the model` | Free models can take minutes to write `ideas_per_model` ideas. A timed-out model cools down and the run switches to the next fallback; each retry is printed. Lower `ideas_per_model` for faster calls, or raise `llm_timeout_ms`. |
 | `seed source … unavailable` | RSS could not be fetched. Static seeds are used automatically. |
 | `all generator models failed` | Every model failed. Check the errors in `history.jsonl` and verify credentials with `pi auth check`. |
 

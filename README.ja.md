@@ -280,7 +280,8 @@ podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
 | `error (environment): pi was not found` | pi の入っていないイメージ。`docker compose build brainstorm` で作り直す |
 | `authentication failed … check the API key` | `secrets/openrouter_api_key` の鍵が誤っている。再試行もモデルの切替もせずに止まる |
 | `error (forbidden)` / `error (quota_exceeded)` | principal に権限が無いか、1 時間あたりの run 数を使い切った。`config/rbac.yaml` を確認する |
-| `Response was truncated` | モデルの出力上限。`ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
+| `Response was truncated` | モデルの出力上限。次の代替モデルへ切り替わる。起きないようにするには `ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
+| `timed out after 180s` / `still waiting for the model` | 無料モデルは `ideas_per_model` 件を書くのに数分かかることがある。時間切れのモデルは冷却して次の代替モデルへ切り替わり、再試行のたびに表示する。速くするには `ideas_per_model` を減らす。待てるなら `llm_timeout_ms` を上げる |
 | `seed source … unavailable` | RSS 取得に失敗。静的シードで自動的に代替される |
 | `all generator models failed` | すべてのモデルが失敗。ログは `history.jsonl` に残る。`pi auth check` で認証を確認する |
 

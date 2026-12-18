@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
-import { childEnv, locatePi, withoutNodeWarnings } from "../src/adapters/llm.ts";
+import { childEnv, locatePi, PiCliLlm, withoutNodeWarnings } from "../src/adapters/llm.ts";
 import { BudgetExceededError, CallBudget, type Clock, RateLimitedLlm, RateLimiter, RateLimitWaitError } from "../src/adapters/ratelimit.ts";
 import { AllModelsCoolingError, AuthFailedError, classifyFailure, RoutedLlm } from "../src/adapters/router.ts";
 import { withRetry } from "../src/harness/state.ts";
 import { runBrainstorm } from "../src/harness/runner.ts";
 import type { ChatPrompt, LlmClient, LlmEvent, LlmOptions } from "../src/harness/types.ts";
-import { mockDeps } from "./helpers.ts";
+import { mockDeps, ROOT } from "./helpers.ts";
 
 /** sleep で時刻が進むだけの時計。 */
 function fakeClock(): Clock & { t: number; slept: number[] } {
@@ -169,4 +170,42 @@ test("pi errors drop Node's own warnings; locatePi finds executables on PATH", (
   assert.ok(locatePi("sh"));
   assert.equal(locatePi("definitely-not-installed-xyz"), null);
   assert.equal(locatePi("/nonexistent/pi"), null);
+});
+
+test("a pi call that runs past the timeout fails as transient, so the router switches models", async () => {
+  process.env.PI_FAKE_SLEEP_MS = JSON.stringify({ slow: 5_000 });
+  try {
+    const pi = new PiCliLlm({ bin: join(ROOT, "tests/fixtures/fake-pi.ts"), timeoutMs: 300 });
+    const err = await pi.complete("slow", PROMPT, OPTS).then(() => null, (e: Error) => e);
+    assert.match(err?.message ?? "", /pi slow timed out after 0s/);
+    assert.equal(classifyFailure(err), "transient");
+    assert.equal(classifyFailure(new Error("pi m exited 1: Response was truncated: the model reached its output token limit.")), "transient");
+  } finally {
+    delete process.env.PI_FAKE_SLEEP_MS;
+  }
+});
+
+test("retries are reported and wait for the cooldown that all-models-cooling names, up to a cap", async () => {
+  const seen: [number, number][] = [];
+  let n = 0;
+  const started = Date.now();
+  const out = await withRetry(
+    async () => {
+      if (n++ === 0) throw new AllModelsCoolingError("all cooling", 120);
+      return "ok";
+    },
+    { retries: 2, baseDelayMs: 1, onRetry: (_e, attempt, delay) => seen.push([attempt, delay]) },
+  );
+  assert.equal(out, "ok");
+  assert.deepEqual(seen, [[1, 120]]);
+  assert.ok(Date.now() - started >= 100, "waited for the cooldown, not just the 1 ms backoff");
+
+  const capped: number[] = [];
+  await withRetry(
+    async (a) => {
+      if (a === 0) throw new AllModelsCoolingError("all cooling", 3_600_000);
+    },
+    { retries: 1, baseDelayMs: 1, maxRetryAfterMs: 5, onRetry: (_e, _a, d) => capped.push(d) },
+  );
+  assert.deepEqual(capped, [5]);
 });

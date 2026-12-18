@@ -4,6 +4,7 @@
  * （引数・stdin・子プロセスに渡る環境変数）と、失敗したときの自動切替・冷却の保存を確かめる。
  *
  *   PI_FAKE_FAIL='{"provider/model":"429 Too Many Requests, retry-after 30"}'  そのモデルを失敗させる
+ *   PI_FAKE_SLEEP_MS='{"provider/model":5000}'                           応答の前にその時間だけ待つ（時間切れの確認用）
  *   PI_FAKE_LOG=/path/calls.jsonl                                          呼び出しごとに 1 行記録する
  *
  * 名前を PI_ で始めるのは、PiCliLlm の環境変数の許可リストを通すため。
@@ -31,6 +32,8 @@ if (missing.length > 0) {
   process.stderr.write(`fake-pi: missing isolation flags ${missing.join(" ")}\n`);
   process.exit(2);
 }
+const sleepMs = (JSON.parse(process.env.PI_FAKE_SLEEP_MS ?? "{}") as Record<string, number>)[model];
+if (sleepMs) await new Promise((r) => setTimeout(r, sleepMs));
 const failure = (JSON.parse(process.env.PI_FAKE_FAIL ?? "{}") as Record<string, string>)[model];
 if (failure) {
   process.stderr.write(`Error: ${failure}\n`);

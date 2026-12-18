@@ -61,13 +61,16 @@ export class PiCliLlm implements LlmClient {
       "--no-context-files", "--no-prompt-templates", "--no-mcp", "--offline",
     ];
     return new Promise((resolve, reject) => {
-      const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
+      const timeout = AbortSignal.timeout(this.timeoutMs);
+      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
       const child = spawn(this.bin, args, { stdio: ["pipe", "pipe", "pipe"], signal, env: childEnv() });
       let out = "";
       let err = "";
       child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
       child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
       child.on("error", (e: NodeJS.ErrnoException) => {
+        // 時間切れは分類できる文言にして、RoutedLlm に別モデルへ切り替えさせる。
+        if (timeout.aborted && !options.signal?.aborted) return reject(new Error(`pi ${model} timed out after ${Math.round(this.timeoutMs / 1000)}s`));
         // pi が見つからない・実行できないのは設定の誤りなので、再試行も別モデルへの切替もしない。
         const err = Object.assign(new Error(`pi ${model}: ${e.message}`), { retryable: !(e.code === "ENOENT" || e.code === "EACCES") });
         reject(err);

@@ -19,7 +19,7 @@ import type { Seed } from "./harness/types.ts";
 import { httpFeedFetcher } from "./layers/seed_sampler.ts";
 import { HistoryStore } from "./storage/history.ts";
 import { colorEnabled, type FormatOptions, formatDetail, formatLoop, formatReview, formatRun, formatSearch, makePaint, makeShortener } from "./ui/format.ts";
-import { progressPrinter } from "./ui/progress.ts";
+import { progressPrinter, withHeartbeat } from "./ui/progress.ts";
 import { buildReport } from "./ui/report.ts";
 import { formatTriageSummary, terminalDecider, triage } from "./ui/triage.ts";
 
@@ -203,13 +203,14 @@ function requestParams(): Record<string, unknown> {
 async function run(): Promise<number> {
   preflight({ needsPi: !values.mock });
   const { llm, limiter } = llmStack();
+  const beat = withHeartbeat(progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)), 30_000);
   const deps: RunDeps = {
     config,
     llm,
     embedder: withLimits(embedder, limiter),
     store,
     ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }),
-    onProgress: progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)),
+    onProgress: beat.progress,
   };
   const params = { ...requestParams(), ...(values["run-id"] !== undefined ? { run_id: values["run-id"] } : {}) };
   let replaySeeds: Seed[] | undefined;
@@ -217,7 +218,7 @@ async function run(): Promise<number> {
     replaySeeds = store.loadRuns().find((r) => r.run_id === values["replay-seeds"])?.seeds;
     if (!replaySeeds) throw new AgentError("not_found", `run not found: ${values["replay-seeds"]}`, { field: "replay-seeds" });
   }
-  const result = await brainstorm(params, deps, actor, replaySeeds ? { replaySeeds } : {});
+  const result = await brainstorm(params, deps, actor, replaySeeds ? { replaySeeds } : {}).finally(beat.stop);
   return emit(result, (r) => formatRun(r, fmt()));
 }
 
