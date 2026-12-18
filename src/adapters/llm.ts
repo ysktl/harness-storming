@@ -143,6 +143,7 @@ export class MockLlm implements LlmClient {
           `誰の: ${who}`,
           `どのコスト: ${cost}`,
           `どう: ${mech}`,
+          `型: モック、${title.includes("当番") ? "当番制" : "分散"}`,
         ].join("\n"),
       );
     }

@@ -62,6 +62,64 @@ export function normalizeIdea(raw: unknown): Idea | null {
   };
 }
 
+/** 生成プロンプトが求めるラベル行。全角コロンや太字・箇条書きの記号も受け付ける。 */
+const LABELS = { 誰の: "who", どのコスト: "cost", どう: "how", 型: "tags" } as const;
+const LABEL_LINE = /^[-*\s]*\**\s*(誰の|どのコスト|どう|型)\s*\**\s*[:：]\s*\**\s*(.*?)\s*$/;
+const HEADING = /^(?:#{2,4}\s+(.+?)|\*\*(.+?)\*\*)\s*#*\s*$/;
+
+function cleanHeading(text: string): string {
+  return text.replace(/\*\*/g, "").replace(/^(?:案\s*)?\d+\s*[.．:：、)]\s*/, "").replace(/^「([^「」]*)」$|^『([^『』]*)』$/, "$1$2").trim();
+}
+
+/** 本文の先頭の 1 文。要約として使う。 */
+function firstSentence(text: string): string {
+  const m = /^.*?[。．！？!?](?=\s|$|[^」』）)])/.exec(text);
+  return (m ? m[0] : text).trim();
+}
+
+/**
+ * 生成プロンプトの形（`### 案名`・本文・`誰の:`/`どのコスト:`/`どう:`/`型:` の行）で書かれた自由記述を、モデルを呼ばずに Idea にする。
+ * ラベル行が無い・空の値は空文字のまま返す（成立条件チェックで落ちる。推測で埋めない）。
+ * 見出しが 1 つも無ければ空配列を返し、呼び出し側がモデルでの構造化に切り替える。
+ */
+export function parseLabeledIdeas(freeText: string): Idea[] {
+  const ideas: Idea[] = [];
+  let cur: { title: string; body: string[]; fields: Partial<Record<(typeof LABELS)[keyof typeof LABELS], string>> } | null = null;
+  const flush = () => {
+    if (!cur) return;
+    const body = cur.body.join("").trim();
+    const summary = firstSentence(body);
+    const rest = body.slice(summary.length).trim();
+    if (cur.title || body) {
+      ideas.push({
+        title: cur.title || summary.slice(0, 20),
+        summary: summary || cur.title,
+        mechanism: rest || body,
+        who: cur.fields.who ?? "",
+        cost: cur.fields.cost ?? "",
+        how: cur.fields.how ?? "",
+        tags: (cur.fields.tags ?? "").split(/[、,，/]/).map((t) => t.replace(/^[#「]|」$/g, "").trim()).filter(Boolean).slice(0, 6),
+      });
+    }
+    cur = null;
+  };
+  for (const raw of freeText.split("\n")) {
+    const line = raw.trim();
+    const heading = HEADING.exec(line);
+    if (heading && !LABEL_LINE.test(line)) {
+      flush();
+      cur = { title: cleanHeading(heading[1] ?? heading[2] ?? ""), body: [], fields: {} };
+      continue;
+    }
+    if (!cur || line === "" || /^(?:-{3,}|\*{3,}|```.*)$/.test(line)) continue;
+    const label = LABEL_LINE.exec(line);
+    if (label) cur.fields[LABELS[label[1] as keyof typeof LABELS]] = label[2]!.replace(/\*\*/g, "").trim();
+    else cur.body.push(line);
+  }
+  flush();
+  return ideas;
+}
+
 export type DivergeContext = {
   theme: string | null;
   constraints: readonly string[];
@@ -93,7 +151,14 @@ function divergeVars(ctx: DivergeContext): Record<string, string> {
 
 export type Generated = { freeText: string; ideas: Idea[] };
 
+/**
+ * 自由記述を構造化する。プロンプトの形で書かれていればコードで読み取り、モデルを呼ばない
+ * （小さいモデルに写させると、案を重複させたり書いていない値を補ったりし、長い出力は max_tokens で途切れる）。
+ * 形に従っていない出力だけをモデルで構造化する。
+ */
 async function structure(llm: LlmClient, model: string, freeText: string, opts: LlmOptions): Promise<Idea[]> {
+  const parsed = parseLabeledIdeas(freeText);
+  if (parsed.length > 0) return parsed;
   // 構造化は抽出作業なので温度を下げる。
   const out = await llm.complete(model, renderPrompt("structure", { free_text: freeText }), { ...opts, temperature: 0.2 });
   return extractJsonArray(out).map(normalizeIdea).filter((i): i is Idea => i !== null);

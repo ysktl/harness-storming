@@ -35,7 +35,7 @@ pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm
 - `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`childEnv`）。偽 pi（`tests/fixtures/fake-pi.ts`）の制御用変数は許可リストを通るよう `PI_` で始める。
 - コンテナ内では Node の権限モデルが pi にも引き継がれる。pi に要る読み書きは `docker/entrypoint.sh` で足す。検証用に pi なしのイメージを組むときは `harness-storming:local` を上書きしない（`harness-storming:ci` を使う）。
 - `facet_stats.json` と `model_health.json` の読み書きは `withFileLock` の中で行う（`updateStats` / `mergeModelHealth`）。`loadStats` → `saveStats` を直接つながない。
-- 設定（`config/*.yaml`）と LLM 出力の検証は境界（`config.ts`, `generator.ts` の `extractJsonArray`/`normalizeIdea`）でだけ行う。
+- 設定（`config/*.yaml`）と LLM 出力の検証は境界（`config.ts`, `generator.ts` の `parseLabeledIdeas`/`extractJsonArray`/`normalizeIdea`）でだけ行う。`generate.md`・`critic.md` のラベル行（`### `・`誰の:`・`どのコスト:`・`どう:`・`型:`）は `parseLabeledIdeas` と `MockLlm` が読むので、変えるなら 3 つを揃える。
 - プロンプトは `src/prompts/*.md`。先頭の `<!-- step: … -->` マーカーは `MockLlm` が役割判定に使うので消さない。
 - `HistoryStore.loadRuns()` などは解析済みの記録を使い回す（`JsonlTail`）。返ってきた run や idea を変更しない。性能は `node scripts/bench.ts` で測る。
 - `data/` は実行時生成物（gitignore）。`history.jsonl` は追記専用で、`review` イベントを読み込み時に畳み込む。
