@@ -49,6 +49,9 @@ $COMPOSE run --rm -T --no-deps --entrypoint sh brainstorm -c '! touch /usr/x 2>/
 
 step "egress: only allow-listed hosts are reachable, and only through the proxy"
 $COMPOSE up -d egress-proxy
+# 起動直後はまだ待ち受けていないことがある。待ち受けを告げる行が出るまで待つ。
+for _ in $(seq 1 30); do $COMPOSE logs egress-proxy 2>/dev/null | grep -q "egress proxy on" && break; sleep 0.5; done
+$COMPOSE logs egress-proxy 2>/dev/null | grep -q "egress proxy on" || fail "egress proxy did not start"
 probe='
 const get = async (u) => { try { return (await fetch(u, { signal: AbortSignal.timeout(15000) })).status } catch { return "blocked" } };
 const allowed = await get("https://openrouter.ai/api/v1/models");
@@ -57,6 +60,12 @@ console.log(JSON.stringify({ allowed, denied }));
 if (allowed === "blocked" || denied !== "blocked") process.exit(1);
 '
 $COMPOSE run --rm -T --entrypoint node brainstorm --input-type=module -e "$probe" || fail "egress allow-list"
+# ホストの ollama（OLLAMA_BASE_URL）への通信はプロキシが通す。CI に ollama は無く接続自体は失敗するので、
+# 応答ではなくプロキシの判断の記録で確かめる。
+$COMPOSE run --rm -T --entrypoint node brainstorm --input-type=module -e '
+await fetch(process.env.OLLAMA_BASE_URL + "/api/tags", { signal: AbortSignal.timeout(15000) }).catch(() => {});
+' || true
+$COMPOSE logs egress-proxy | grep -q '"host":"host.docker.internal","port":11434,"allowed":true' || fail "the proxy does not allow the host ollama"
 # プロキシを使わずに直接出ようとしても、内部ネットワークなので届かない。
 $COMPOSE run --rm -T --entrypoint node -e NODE_USE_ENV_PROXY=0 brainstorm --input-type=module -e "$probe" && fail "direct egress was possible"
 $COMPOSE logs egress-proxy | grep -q '"host":"example.com","port":443,"allowed":false' || fail "proxy did not log the denied host"

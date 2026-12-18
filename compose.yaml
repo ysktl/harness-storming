@@ -6,6 +6,11 @@
 #   docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 #   docker compose run --rm brainstorm-offline              # ネットワーク無しでモック実行
 #
+# ollama はホストで動かす（GPU をコンテナに渡さない）。コンテナからは host.docker.internal:$OLLAMA_PORT（既定 11434）を
+# egress-proxy 経由で呼ぶ。ホストの ollama は 127.0.0.1 だけで待ち受けると届かないので、ブリッジから届く
+# アドレスでも待ち受けさせる（例: systemctl edit ollama で Environment="OLLAMA_HOST=0.0.0.0:11434"。
+# 0.0.0.0 は LAN にも開くので、ファイアウォールで絞るか、ホストの特定のアドレスを指定する）。
+#
 # rootless podman では compose.podman.yaml も重ねる（data/ に書けるよう、コンテナの uid をホストの利用者に合わせる）:
 #   podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
 #
@@ -42,6 +47,7 @@ services:
       HTTPS_PROXY: http://egress-proxy:3128
       HTTP_PROXY: http://egress-proxy:3128
       NODE_USE_ENV_PROXY: "1"          # Node の fetch と http に HTTPS_PROXY を使わせる（pi の子プロセスにも渡す）
+      OLLAMA_BASE_URL: http://host.docker.internal:${OLLAMA_PORT:-11434}   # ホストの ollama（プロキシを通る）
     secrets: [openrouter_api_key]
 
   egress-proxy:
@@ -49,8 +55,10 @@ services:
     networks: [sandbox, egress]
     volumes:
       - ./config:/app/config:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway   # ホストを指す名前。プロキシは IP 宛てを通さないので名前で許可する
     environment:
-      EGRESS_ALLOW: openrouter.ai
+      EGRESS_ALLOW: openrouter.ai,host.docker.internal:${OLLAMA_PORT:-11434}
     entrypoint: ["node", "--permission", "--allow-fs-read=/app", "/app/src/sandbox/egress_proxy.ts"]
     mem_limit: 256m
     cpus: 0.5

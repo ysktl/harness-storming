@@ -231,7 +231,7 @@ ollama のモデル名は `ollama list`、pi のモデル ID は `pi --list-mode
 
 モデルが呼ぶ pi のツールは、常に principal `agent`（既定では役割 `operator`、1 時間に 10 run まで）として動きます。CLI と pi のスラッシュコマンドは `$BRAINSTORM_PRINCIPAL`、なければ OS のユーザ名として動きます。一覧に無い名前は `default` の役割になり、ローカル利用向けに `admin` にしてあります。run と採否には principal が `actor` として記録されます。principal は起動した側が名乗るもので、認証はしません。共有のマシンでは `default` を `viewer` にし、起動設定で `BRAINSTORM_PRINCIPAL` を固定してください。
 
-**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで（`BRAINSTORM_DATA` で別のディレクトリにできます）、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。アプリのコンテナは外に出られない内部ネットワークにだけいて、外向き通信は `egress-proxy` を通ります。通すのは `EGRESS_ALLOW`（既定は `openrouter.ai`）と `config/seeds.yaml` の RSS のホストだけで、判断はすべてログに残ります。コンテナの中では Node の権限モデルで、読めるのをアプリと pi のパッケージに、書けるのを `data/` と一時的なホームに絞ります。pi も同じ制限を引き継ぎます。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
+**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで（`BRAINSTORM_DATA` で別のディレクトリにできます）、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。アプリのコンテナは外に出られない内部ネットワークにだけいて、外向き通信は `egress-proxy` を通ります。通すのは `EGRESS_ALLOW`（既定は `openrouter.ai` とホストの ollama）と `config/seeds.yaml` の RSS のホストだけで、判断はすべてログに残ります。コンテナの中では Node の権限モデルで、読めるのをアプリと pi のパッケージに、書けるのを `data/` と一時的なホームに絞ります。pi も同じ制限を引き継ぎます。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
 
 ```bash
 mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
@@ -248,6 +248,8 @@ podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
 ```
 
 以前の版で pod が作られている場合は、最初に一度 `podman-compose down` を実行してください。
+
+**コンテナから ollama を使う。** ollama はホストで動かし（GPU をコンテナに渡しません）、コンテナからは `egress-proxy` を通して `host.docker.internal:11434` を呼びます（ポートは `OLLAMA_PORT` で変えられます）。ホストの ollama が `127.0.0.1` だけで待ち受けていると、コンテナからは届きません（`cannot reach ollama`）。ブリッジから届くアドレスでも待ち受けさせてください。例えば `sudo systemctl edit ollama` で `Environment="OLLAMA_HOST=0.0.0.0:11434"` を足し、`sudo systemctl restart ollama` します。`0.0.0.0` は LAN にも開くので、必要ならファイアウォールで絞るか、ホストの特定のアドレスを指定します。OpenRouter を使わないなら secret は空のファイルで構いません（`mkdir -p secrets && touch secrets/openrouter_api_key`）。
 
 冷却状態は `data/model_health.json` に保存されるので、402 を返したモデルは後のプロセスでも避けます。`facet_stats.json` の更新はロックするので、複数の `loop` プロセスで同じ履歴を使えます。
 
