@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CallBudget, RateLimitedLlm } from "../src/adapters/ratelimit.ts";
-import { brainstormLoop } from "../src/agent/usecases.ts";
+import { brainstormLoop } from "../src/agent/loop.ts";
 import { runLoop } from "../src/harness/loop.ts";
 import { type RunResult, runBrainstorm } from "../src/harness/runner.ts";
+import { embeddingText, InFlightIndex } from "../src/layers/repulsion.ts";
 import type { LlmClient } from "../src/harness/types.ts";
 import { ADMIN, mockDeps, ROOT } from "./helpers.ts";
 
@@ -98,17 +99,21 @@ test("CLI loop prints a summary and the JSON contract", () => {
   assert.equal(bad.status, 2);
 });
 
-test("a run repels ideas that a concurrent run put in the shared index, and adds its own", async () => {
+test("a run repels ideas that a concurrent run put in the shared index; a run releases its own once stored", async () => {
   const probe = await runBrainstorm({ runId: "shared" }, mockDeps());
-  const deps = mockDeps();
-  const shared: number[][] = [];
-  const first = await runBrainstorm({ runId: "shared" }, { ...deps, sharedIndex: shared });
-  assert.equal(shared.length, first.record.ideas.filter((i) => i.reject_reason !== "similarity").length);
 
-  // 別の履歴（ファイルには何も無い）でも、共有索引に入った案は反発される
-  const other = mockDeps();
-  const second = await runBrainstorm({ runId: "shared" }, { ...other, sharedIndex: shared });
+  // 実行中の別 run（履歴ファイルにはまだ無い）が probe と同じ案を通したことにする。
+  const deps = mockDeps();
+  const shared = new InFlightIndex();
+  const vectors = await deps.embedder.embed(probe.record.ideas.map((i) => embeddingText(i.idea)));
+  for (const v of vectors) shared.add("in-flight", v);
+
+  const res = await runBrainstorm({ runId: "shared" }, { ...deps, sharedIndex: shared });
   const seen = new Set(probe.record.ideas.map((i) => i.idea.title));
-  assert.ok(second.record.ideas.filter((i) => seen.has(i.idea.title)).every((i) => i.reject_reason === "similarity"));
-  assert.equal(other.store.loadVectors(other.embedder.id).length, second.record.ideas.length, "history file had only this run");
+  const repeats = res.record.ideas.filter((i) => seen.has(i.idea.title));
+  assert.ok(repeats.length > 0 && repeats.every((i) => i.reject_reason === "similarity"), "ideas the in-flight run already has are repelled");
+  assert.equal(deps.store.loadVectors(deps.embedder.id).length, res.record.ideas.length, "history file had only this run");
+  assert.equal(shared.vectors().length, vectors.length, "this run released its own vectors after storing them");
+  shared.release("in-flight");
+  assert.equal(shared.vectors().length, 0);
 });

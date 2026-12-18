@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { applyReward, sampleFacets } from "../layers/facet_sampler.ts";
 import { criticDiverge, type DivergeContext, generateIdeas } from "../layers/generator.ts";
 import { type Candidate, checkViability, combineScores, rankWithWildcard, type Scored, scoreIdeas } from "../layers/evaluator.ts";
-import { embeddingText, gate, saturatedClusters } from "../layers/repulsion.ts";
+import { type ClusterInput, embeddingText, gate, type InFlightIndex, LeaderClusters } from "../layers/repulsion.ts";
 import { type FeedFetcher, sampleSeeds } from "../layers/seed_sampler.ts";
 import type { HistoryStore } from "../storage/history.ts";
 import { configDigest } from "./config.ts";
@@ -38,7 +38,7 @@ export type RunDeps = {
    * 並行して走る run 同士で共有する索引。類似度ゲートを通った案のベクトルをここへ足し、
    * 後から来た案はこれとも比べる（履歴ファイルにまだ書かれていない他 run の案を反発させるため）。
    */
-  sharedIndex?: number[][];
+  sharedIndex?: InFlightIndex;
 };
 
 export type RunResult = { record: RunRecord; selected: IdeaRecord[] };
@@ -59,27 +59,51 @@ type PoolEntry = {
   reject: RejectReason | null;
 };
 
-/** 履歴全体から飽和クラスタを再計算してキャッシュする。 */
+/**
+ * 同じ履歴に対するクラスタリングの途中結果。リーダー法は点を足していけるので、2 回目以降は新しい案だけを足す。
+ * キーは埋め込み器と閾値（設定が変われば作り直す）。
+ */
+const clusterStates = new WeakMap<HistoryStore, Map<string, LeaderClusters>>();
+
+/** 履歴全体から飽和クラスタを求めてキャッシュする（このプロセスで 2 回目以降は差分だけを計算する）。 */
 export function refreshClusters(store: HistoryStore, embedder: Embedder, config: Config, now = new Date()): ClusterCache {
-  const vectors = new Map(store.loadVectors(embedder.id).map((v) => [v.idea_id, v.vector]));
-  const points = store
-    .loadRuns()
-    .flatMap((r) => r.ideas)
-    .flatMap((i) => {
-      const vector = vectors.get(i.idea_id);
-      return vector ? [{ idea_id: i.idea_id, vector, title: i.idea.title, tags: i.idea.tags }] : [];
-    });
   const { threshold, min_size } = config.harness.clusters;
-  const cache = { embedder: embedder.id, built_at: now.toISOString(), clusters: saturatedClusters(points, threshold, min_size) };
+  let byKey = clusterStates.get(store);
+  if (!byKey) clusterStates.set(store, (byKey = new Map()));
+  const key = `${embedder.id}|${threshold}`;
+  let state = byKey.get(key);
+  if (!state) byKey.set(key, (state = new LeaderClusters(threshold)));
+
+  const vectors = new Map(store.loadVectors(embedder.id).map((v) => [v.idea_id, v.vector]));
+  const fresh = function* (): Generator<ClusterInput> {
+    for (const r of store.loadRuns()) {
+      for (const i of r.ideas) {
+        if (state.has(i.idea_id)) continue;
+        const vector = vectors.get(i.idea_id);
+        if (vector) yield { idea_id: i.idea_id, vector, title: i.idea.title, tags: i.idea.tags };
+      }
+    }
+  };
+  state.add(fresh());
+  const cache = { embedder: embedder.id, built_at: now.toISOString(), clusters: state.saturated(min_size) };
   store.saveClusters(cache);
   return cache;
 }
 
 export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<RunResult> {
+  const runId = opts.runId ?? randomUUID();
+  try {
+    return await runPipeline(runId, opts, deps);
+  } finally {
+    // 保存し終えた（または失敗した）run の案は、共有索引から外す。保存済みなら履歴ファイルから読まれる。
+    deps.sharedIndex?.release(runId);
+  }
+}
+
+async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Promise<RunResult> {
   const { config, llm, embedder, store } = deps;
   const h = config.harness;
   const now = deps.now ?? (() => new Date());
-  const runId = opts.runId ?? randomUUID();
   const rng = new Rng(runId);
   const state = new RunState(runId, deps.onProgress);
   const llmOpts: LlmOptions = { temperature: h.temperature, maxTokens: h.max_tokens, ...(deps.signal ? { signal: deps.signal } : {}) };
@@ -106,7 +130,6 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   const constraints = opts.constraints ?? [];
   const audience = opts.audience ?? null;
   const ctx: DivergeContext = { theme: opts.theme ?? null, constraints, audience, seeds, facets, n: h.ideas_per_model };
-  const historyIndex = store.loadVectors(embedder.id, h.history_window).map((v) => v.vector);
   const shared = deps.sharedIndex;
   const pool: PoolEntry[] = [];
   const passedVectors = () => pool.filter((p) => p.reject === null).map((p) => p.vector);
@@ -128,18 +151,26 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   };
 
   // 3. 生成・反発層
-  const admit = async (model: string, ideas: Idea[]) => {
-    const vectors = await embedder.embed(ideas.map(embeddingText));
-    // embed の後は同期的に比べて足すので、並行 run が間に割り込まない。
-    const index = shared ? [...historyIndex, ...shared] : historyIndex;
-    const gated = gate(ideas.map((idea, i) => ({ item: idea, vector: vectors[i]! })), index, h.similarity_threshold, passedVectors());
+  /** 複数モデルの案をまとめて 1 回で埋め込み（API の埋め込みなら呼び出し 1 回）、設定の順にゲートへ通す。 */
+  const admit = async (batches: readonly { model: string; ideas: Idea[] }[]) => {
+    const items = batches.flatMap((b) => b.ideas.map((idea) => ({ model: b.model, idea })));
+    if (items.length === 0) return;
+    const vectors = await embedder.embed(items.map((x) => embeddingText(x.idea)));
+    // embed の後は同期的に読んで比べて足すので、並行 run が間に割り込まない。
+    // 履歴はここで読み直す（追記分だけを解析する）。実行中に保存を終えた他 run の案も比べられる。
+    const history = store.loadVectors(embedder.id, h.history_window).map((v) => v.vector);
+    const index = shared ? [...history, ...shared.vectors()] : history;
+    // 1 回の gate に順に通すと、先のモデルで通った案が後のモデルの案を反発する（モデルごとに通すのと同じ結果）。
+    const gated = gate(items.map((x, i) => ({ item: x, vector: vectors[i]! })), index, h.similarity_threshold, passedVectors());
     for (const g of gated) {
-      const reject: RejectReason | null = !g.passed ? "similarity" : checkViability(g.item).ok ? null : "viability";
-      pool.push({ model, idea: g.item, vector: g.vector, maxSimilarity: g.maxSimilarity, reject });
-      if (g.passed) shared?.push(g.vector);
+      const reject: RejectReason | null = !g.passed ? "similarity" : checkViability(g.item.idea).ok ? null : "viability";
+      pool.push({ model: g.item.model, idea: g.item.idea, vector: g.vector, maxSimilarity: g.maxSimilarity, reject });
+      if (g.passed) shared?.add(runId, g.vector);
     }
-    const passed = gated.filter((g) => g.passed).length;
-    state.log(`[${model}] ${ideas.length} ideas, ${passed} passed similarity gate`);
+    for (const b of batches) {
+      const passed = gated.filter((g) => g.passed && g.item.model === b.model).length;
+      state.log(`[${b.model}] ${b.ideas.length} ideas, ${passed} passed similarity gate`);
+    }
   };
 
   // 生成モデルは並列に呼び、類似度ゲートは設定の順に通す（結果が完了順に依存しない）。
@@ -151,16 +182,14 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
       return { model: t.served.model, ideas };
     }),
   );
-  let generatedAny = false;
+  const batches: { model: string; ideas: Idea[] }[] = [];
   for (const [i, g] of generated.entries()) {
-    if (g.status === "rejected") {
-      state.recordError(g.reason, h.generator_models[i]);
-      continue;
-    }
-    generatedAny = true;
-    state.enter("gate");
-    await admit(g.value.model, g.value.ideas);
+    if (g.status === "fulfilled") batches.push(g.value);
+    else state.recordError(g.reason, h.generator_models[i]);
   }
+  const generatedAny = batches.length > 0;
+  state.enter("gate");
+  await admit(batches);
 
   const candidateCount = () => pool.filter((p) => p.reject === null).length;
   for (let round = 0; generatedAny && round < h.critic_rounds && candidateCount() < h.min_candidates; round++) {
@@ -169,7 +198,7 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
       const existing = pool.filter((p) => p.reject === null).map((p) => p.idea);
       const t = tracked(h.critic_model);
       const { ideas } = await retry(() => criticDiverge(llm, h.critic_model, ctx, existing, t.opts));
-      await admit(t.served.model, ideas);
+      await admit([{ model: t.served.model, ideas }]);
     } catch (e) {
       state.recordError(e, h.critic_model);
     }
@@ -182,7 +211,10 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   );
   state.enter("evaluate", `${candidates.length} candidates`);
   let raw = new Map<string, { novelty: number; feasibility: number; impact: number }>();
-  if (candidates.length > 0) {
+  // 候補が top_k 以下なら採点しても選出は変わらない（全件が選ばれ、ワイルドカードの残りも無い）。採点の呼び出しを省く。
+  const scoringPointless = h.selection.skip_scoring_when_all_selected && candidates.length <= h.selection.top_k;
+  if (scoringPointless && candidates.length > 0) state.log(`scoring skipped: all ${candidates.length} candidates are selected anyway`);
+  if (candidates.length > 0 && !scoringPointless) {
     try {
       raw = await retry(() => scoreIdeas(llm, h.scorer_model, candidates, facets.constraint, tracked(h.scorer_model).opts));
     } catch (e) {
@@ -191,7 +223,8 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   }
   const scored: Scored[] = candidates.map((c) => ({ ...c, scores: combineScores(raw.get(c.id), c.maxSimilarity, h.selection.weights) }));
   const selection = rankWithWildcard(scored, h.selection.top_k, h.selection.wildcards);
-  const scoreOf = new Map(scored.map((s) => [s.id, s.scores]));
+  // 採点を省いた run は推定スコアを持たない（null）。順位付けは履歴からの距離だけで行う。
+  const scoreOf = new Map(scoringPointless ? [] : scored.map((s) => [s.id, s.scores]));
   const topIds = new Set(selection.top.map((s) => s.id));
   const wildIds = new Set(selection.wildcards.map((s) => s.id));
 
@@ -231,7 +264,8 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   if (!generatedAny) throw new RunFailedError(`all generator models failed (run ${runId})`, record);
 
   // 当たりやすい軸の重み付け: 選出 top_k の平均スコアを報酬にする（人手の accept で +1 が加わる）。
-  const reward = selection.top.length > 0 ? selection.top.reduce((s, x) => s + x.scores.total, 0) / selection.top.length : 0;
+  // 採点を省いた run（候補が top_k 以下 = 飽和した軸の組み合わせ）の報酬は 0 にする。
+  const reward = !scoringPointless && selection.top.length > 0 ? selection.top.reduce((s, x) => s + x.scores.total, 0) / selection.top.length : 0;
   store.updateStats((stats) => applyReward(stats, facets, reward, 1));
   refreshClusters(store, embedder, config, now());
 

@@ -92,7 +92,7 @@ test("facet stats updates from several processes are not lost", async () => {
 test("a stale lock left by a crashed process is taken over; a held lock times out", () => {
   const dir = mkdtempSync(join(tmpdir(), "lock-stale-"));
   const path = join(dir, "x.json");
-  assert.equal(withFileLock(path, () => withFileLock(path, () => 1, { timeoutMs: 1, staleMs: 0 })), 1, "staleMs 0 treats the held lock as stale");
+  assert.equal(withFileLock(path, () => withFileLock(path, () => 1, { timeoutMs: 1, staleMs: -1 })), 1, "a negative staleMs treats the held lock as stale");
   assert.throws(() => withFileLock(path, () => withFileLock(path, () => 1, { timeoutMs: 30 })), /could not lock/);
 });
 

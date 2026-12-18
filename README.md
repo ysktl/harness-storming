@@ -276,6 +276,7 @@ Delete `data/` to start without history. Use `--data <dir>` to keep separate his
 ```bash
 npm test            # Unit, pipeline and pseudo-real tests (mock LLM, fake pi, fake OpenRouter; no network)
 scripts/ci-container-check.sh   # Sandbox and egress checks with docker compose (COMPOSE=podman-compose also works)
+node scripts/bench.ts 200 4      # Throughput benchmark with the mock model (no network)
 npm run typecheck   # Type checking
 ```
 

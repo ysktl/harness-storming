@@ -43,6 +43,10 @@ function num(file: string, path: string, v: unknown, min = -Infinity, max = Infi
   }
   return v;
 }
+function bool(file: string, path: string, v: unknown): boolean {
+  if (typeof v !== "boolean") fail(file, path, "expected true or false");
+  return v;
+}
 function strList(file: string, path: string, v: unknown): string[] {
   if (!Array.isArray(v) || v.length === 0) fail(file, path, "expected a non-empty list");
   return v.map((x, i) => str(file, `${path}[${i}]`, x));
@@ -171,6 +175,7 @@ export function parseHarness(raw: unknown, file = "harness.yaml"): HarnessConfig
         feasibility: num(file, "selection.weights.feasibility", weights.feasibility, 0),
         impact: num(file, "selection.weights.impact", weights.impact, 0),
       },
+      skip_scoring_when_all_selected: bool(file, "selection.skip_scoring_when_all_selected", selection.skip_scoring_when_all_selected ?? true),
     },
     embedding: {
       provider,

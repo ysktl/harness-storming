@@ -35,6 +35,8 @@ export type HarnessConfig = {
     top_k: number;
     wildcards: number;
     weights: { novelty: number; feasibility: number; impact: number };
+    /** 候補が top_k 以下（全件が選ばれる）なら採点の呼び出しを省く。 */
+    skip_scoring_when_all_selected: boolean;
   };
   embedding: { provider: "hash" | "openrouter"; model: string; dims: number };
   routing: { fallback_models: string[]; cooldown_ms: Record<FailureKind, number> };
@@ -153,5 +155,6 @@ export interface LlmClient {
 export interface Embedder {
   /** 比較可能性の単位。異なる id のベクトル同士は比較しない。 */
   readonly id: string;
+  /** L2 正規化したベクトルを返す（類似度は内積で計算する）。 */
   embed(texts: string[]): Promise<number[][]>;
 }

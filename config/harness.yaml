@@ -29,6 +29,7 @@ selection:
   top_k: 3
   wildcards: 1
   weights: { novelty: 0.4, feasibility: 0.3, impact: 0.3 }
+  skip_scoring_when_all_selected: true   # 候補が top_k 以下なら採点の呼び出しを省く（推定スコアは付かない）
 
 embedding:
   provider: hash               # hash | openrouter

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyReward } from "../layers/facet_sampler.ts";
 import type { ClusterCache, FacetStats, HistoryEvent, ReviewRecord, RunRecord, VectorEntry } from "../harness/types.ts";
@@ -7,12 +7,49 @@ import { withFileLock } from "./lock.ts";
 /** モデル ID → 冷却が明ける時刻（epoch ms）。 */
 export type ModelHealth = Record<string, number>;
 
-function readJsonl<T>(path: string): T[] {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((l) => l.trim() !== "")
-    .map((l) => JSON.parse(l) as T);
+/**
+ * 追記専用の JSONL を、前回読んだところから先だけ読んで解析する。
+ * ファイルが縮んだり置き換わったり（inode が変わる）したら最初から読み直す。
+ * 書きかけの最後の行（改行が無い）は次回に回す。返す配列は共有なので呼び出し側で変更しない。
+ */
+class JsonlTail<T> {
+  private readonly path: string;
+  private items: T[] = [];
+  private offset = 0;
+  private ino = -1;
+
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  read(): readonly T[] {
+    if (!existsSync(this.path)) {
+      this.items = [];
+      this.offset = 0;
+      return this.items;
+    }
+    const st = statSync(this.path);
+    if (st.ino !== this.ino || st.size < this.offset) {
+      this.items = [];
+      this.offset = 0;
+      this.ino = st.ino;
+    }
+    if (st.size === this.offset) return this.items;
+    const buf = Buffer.alloc(st.size - this.offset);
+    const fd = openSync(this.path, "r");
+    try {
+      readSync(fd, buf, 0, buf.length, this.offset);
+    } finally {
+      closeSync(fd);
+    }
+    const end = buf.lastIndexOf(0x0a);
+    if (end < 0) return this.items;
+    for (const line of buf.subarray(0, end).toString("utf8").split("\n")) {
+      if (line.trim() !== "") this.items.push(JSON.parse(line) as T);
+    }
+    this.offset += end + 1;
+    return this.items;
+  }
 }
 
 function writeJsonAtomic(path: string, value: unknown): void {
@@ -21,13 +58,22 @@ function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(tmp, path);
 }
 
+/** パイプラインが付けた status（review を畳み込む前の値）。選出案は pending、それ以外は rejected。 */
+function initialStatus(i: RunRecord["ideas"][number]): RunRecord["ideas"][number]["status"] {
+  return i.reject_reason === null ? "pending" : "rejected";
+}
+
 /** data/ 配下の JSONL / JSON 永続化。history.jsonl は追記専用で、review は読み込み時に畳み込む。 */
 export class HistoryStore {
   readonly dir: string;
+  private readonly history: JsonlTail<HistoryEvent>;
+  private readonly vectors: JsonlTail<VectorEntry>;
 
   constructor(dir: string) {
     this.dir = dir;
     mkdirSync(dir, { recursive: true });
+    this.history = new JsonlTail(join(dir, "history.jsonl"));
+    this.vectors = new JsonlTail(join(dir, "vectors.jsonl"));
   }
 
   private path(name: string): string {
@@ -38,16 +84,24 @@ export class HistoryStore {
     appendFileSync(this.path("history.jsonl"), `${JSON.stringify(event)}\n`);
   }
 
-  private loadEvents(): HistoryEvent[] {
-    return readJsonl<HistoryEvent>(this.path("history.jsonl"));
+  private loadEvents(): readonly HistoryEvent[] {
+    return this.history.read();
   }
 
-  /** review を反映した run 一覧（古い順）。 */
+  /**
+   * review を反映した run 一覧（古い順）。解析済みのイベントを使い回すので、返す run は変更しない。
+   * status は生成時の値から毎回畳み込み直す（review を何度読んでも同じ結果になる）。
+   */
   loadRuns(): RunRecord[] {
     const events = this.loadEvents();
     const runs = events.filter((e): e is RunRecord => e.type === "run");
     const byIdea = new Map<string, RunRecord["ideas"][number]>();
-    for (const r of runs) for (const i of r.ideas) byIdea.set(i.idea_id, i);
+    for (const r of runs) {
+      for (const i of r.ideas) {
+        byIdea.set(i.idea_id, i);
+        i.status = initialStatus(i);
+      }
+    }
     for (const e of events) {
       if (e.type !== "review") continue;
       const idea = byIdea.get(e.idea_id);
@@ -97,13 +151,15 @@ export class HistoryStore {
   }
 
   loadVectors(embedderId: string, window = 0): VectorEntry[] {
-    const all = readJsonl<VectorEntry>(this.path("vectors.jsonl")).filter((v) => v.embedder === embedderId);
+    const all = this.vectors.read().filter((v) => v.embedder === embedderId);
     return window > 0 ? all.slice(-window) : all;
   }
 
   appendVectors(entries: readonly VectorEntry[]): void {
     if (entries.length === 0) return;
-    appendFileSync(this.path("vectors.jsonl"), entries.map((e) => `${JSON.stringify(e)}\n`).join(""));
+    // 小数 6 桁に丸めて書く（ファイルが約半分になり、読み込みも速い）。類似度の誤差は 1e-5 未満で、閾値の判断には効かない。
+    const round = (x: number) => Math.round(x * 1e6) / 1e6;
+    appendFileSync(this.path("vectors.jsonl"), entries.map((e) => `${JSON.stringify({ ...e, vector: e.vector.map(round) })}\n`).join(""));
   }
 
   loadStats(): FacetStats {

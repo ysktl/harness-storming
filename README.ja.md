@@ -276,6 +276,7 @@ docker compose run --rm brainstorm-offline        # ネットワーク無しで�
 ```bash
 npm test            # 単体・パイプライン・擬似実機テスト（モック LLM・偽 pi・偽 OpenRouter。ネットワーク不要）
 scripts/ci-container-check.sh   # docker compose でサンドボックスと egress を確かめる（COMPOSE=podman-compose でも可）
+node scripts/bench.ts 200 4      # モックでの量産の性能計測（ネットワーク不要）
 npm run typecheck   # 型検査
 ```
 
