@@ -15,6 +15,7 @@ node src/cli.ts run --mock --offline        # オフライン通し実行
 node src/cli.ts run [--theme T] [--run-id ID]   # pi -p 経由で実モデル
 node src/cli.ts review <idea_id> accept|reject [--reason R]
 node src/cli.ts search [--query Q] [--json] / show <idea_id> [--json]
+node src/cli.ts triage [--run-id latest] / report [--out F] / run --brief briefs/example.yaml
 pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm-review, brainstorm / search_ideas / get_idea / review_idea ツール
 ```
 
@@ -23,6 +24,7 @@ pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm
 - Node 24+ の型ストリップで `.ts` を直接実行する。erasable syntax のみ（enum / namespace / パラメータプロパティ禁止）。import は `.ts` 拡張子付き。
 - コア（`src/harness`, `src/layers`, `src/storage`）は `LlmClient` / `Embedder` インターフェースだけに依存する。pi 固有コードは `src/adapters/llm.ts`（`PiCliLlm`）と `.pi/extensions/brainstorm/`（`PiRegistryLlm`）に閉じる。
 - エージェント向けツールは `src/agent/`（`contract.ts` の結果契約、`usecases.ts` の入力検証と処理、`tools.ts` の定義）。pi 拡張と CLI は薄く包むだけ。結果の形を壊す変更をしたら `SCHEMAS` の版を上げる。
+- 人間向けの表示と対話は `src/ui/`（`format.ts` 整形、`triage.ts` 仕分け、`report.ts` HTML、`progress.ts` 進捗）。入力は `src/agent/contract.ts` の結果契約で、処理はユースケース層を呼ぶ。`--json` の出力には使わない。設計は `docs/human-interface-plan.md`。
 - 設定（`config/*.yaml`）と LLM 出力の検証は境界（`config.ts`, `generator.ts` の `extractJsonArray`/`normalizeIdea`）でだけ行う。
 - プロンプトは `src/prompts/*.md`。先頭の `<!-- step: … -->` マーカーは `MockLlm` が役割判定に使うので消さない。
 - `data/` は実行時生成物（gitignore）。`history.jsonl` は追記専用で、`review` イベントを読み込み時に畳み込む。

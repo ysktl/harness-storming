@@ -3,6 +3,10 @@
  *
  *   /brainstorm [テーマ] [--run-id ID] [--mock] [--offline]
  *   /brainstorm-review <idea_id> accept|reject [理由]
+ *   /brainstorm-triage [run]      未レビューの案を 1 件ずつ仕分ける
+ *   /brainstorm-search <キーワード>
+ *   /brainstorm-show <idea_id>
+ *   （idea_id は短縮形 `9de84901:3` や `latest:3` も使える）
  *   ツール brainstorm / search_ideas / get_idea / review_idea（エージェントから呼べる。定義は src/agent/tools.ts）
  *
  * LLM 呼び出しは ctx.modelRegistry.complete() を使うので、pi の認証・プロバイダ設定がそのまま効き、
@@ -11,13 +15,16 @@
 import { fileURLToPath } from "node:url";
 import { createEmbedder } from "../../../src/adapters/embedder.ts";
 import { MockLlm } from "../../../src/adapters/llm.ts";
+import { AgentError } from "../../../src/agent/contract.ts";
 import { AGENT_TOOLS, runTool } from "../../../src/agent/tools.ts";
-import { reviewIdea } from "../../../src/agent/usecases.ts";
+import { brainstorm, getIdea, reviewIdea, searchIdeas } from "../../../src/agent/usecases.ts";
 import { loadConfig } from "../../../src/harness/config.ts";
-import { formatRunSummary, type RunDeps, runBrainstorm } from "../../../src/harness/runner.ts";
+import type { RunDeps } from "../../../src/harness/runner.ts";
 import type { ChatPrompt, LlmClient, LlmOptions } from "../../../src/harness/types.ts";
 import { httpFeedFetcher } from "../../../src/layers/seed_sampler.ts";
 import { HistoryStore } from "../../../src/storage/history.ts";
+import { type FormatOptions, formatDetail, formatIdeaCard, formatReview, formatRun, formatSearch, makePaint, makeShortener } from "../../../src/ui/format.ts";
+import { type Decide, formatTriageSummary, triage } from "../../../src/ui/triage.ts";
 
 // pi の型パッケージに依存しないための最小構造型（必要な部分だけ）。
 type PiModel = { provider: string; id: string };
@@ -35,7 +42,12 @@ type Ctx = {
   hasUI: boolean;
   modelRegistry: ModelRegistry;
   signal?: AbortSignal;
-  ui: { notify(message: string, level: "info" | "warning" | "error"): void; setStatus(key: string, text: string | undefined): void };
+  ui: {
+    notify(message: string, level: "info" | "warning" | "error"): void;
+    setStatus(key: string, text: string | undefined): void;
+    select(title: string, options: string[]): Promise<string | undefined>;
+    input(title: string, placeholder?: string): Promise<string | undefined>;
+  };
 };
 type ToolResult = { content: { type: "text"; text: string }[]; details: unknown; structuredContent?: unknown; isError?: boolean };
 type PiApi = {
@@ -124,21 +136,51 @@ function statusUpdater(ctx: Ctx): (stage: string, msg: string) => void {
   };
 }
 
+function fmtFor(store: HistoryStore): FormatOptions {
+  return { paint: makePaint(false), short: makeShortener(store.loadRuns().map((r) => r.run_id)), surface: "pi" };
+}
+
+function errorText(e: unknown): string {
+  return e instanceof AgentError ? `${e.message}${e.code === "invalid_input" && e.details ? ` ${JSON.stringify(e.details)}` : ""}` : e instanceof Error ? e.message : String(e);
+}
+
+const TRIAGE_CHOICES = { accept: "accept（採用）", reject: "reject（不採用）", skip: "skip（あとで）", quit: "終了" } as const;
+
+/** pi のダイアログで仕分ける decide。選択を閉じたら終了として扱う。 */
+function dialogDecider(ctx: Ctx, fmt: FormatOptions): Decide {
+  return async (item, index, total) => {
+    const card = [`[${index + 1}/${total}]`, ...formatIdeaCard(item.idea, "", fmt)].join("\n");
+    const choice = await ctx.ui.select(card, Object.values(TRIAGE_CHOICES));
+    if (choice === TRIAGE_CHOICES.accept || choice === TRIAGE_CHOICES.reject) {
+      const reason = (await ctx.ui.input("理由（空のままでも可）", "例: 小さく試せる"))?.trim();
+      const action = choice === TRIAGE_CHOICES.accept ? "accept" : "reject";
+      return reason ? { action, reason } : { action };
+    }
+    return choice === TRIAGE_CHOICES.skip ? { action: "skip" } : { action: "quit" };
+  };
+}
+
 export default function brainstormExtension(pi: PiApi) {
+  /** 結果を会話に出す。UI が無い（print モード）ときは標準出力へ。 */
+  const show = (ctx: Ctx, text: string, details?: unknown) => {
+    if (ctx.hasUI) pi.sendMessage({ customType: "brainstorm", content: text, display: true, ...(details !== undefined ? { details } : {}) });
+    else process.stdout.write(`${text}\n`);
+  };
+  const fail = (ctx: Ctx, what: string, e: unknown) => {
+    if (ctx.hasUI) ctx.ui.notify(`${what} failed: ${errorText(e)}`, "error");
+    else process.stderr.write(`${what} failed: ${errorText(e)}\n`);
+  };
+
   pi.registerCommand("brainstorm", {
     description: "Run the auto-brainstorming pipeline: /brainstorm [theme] [--run-id ID] [--mock] [--offline]",
     handler: async (args, ctx) => {
       try {
         const inv = parseCommandArgs(args);
         const deps = runDepsFor(ctx, { mock: inv.mock, offline: inv.offline, ...(ctx.signal ? { signal: ctx.signal } : {}), onProgress: statusUpdater(ctx) });
-        const result = await runBrainstorm({ theme: inv.theme, ...(inv.runId ? { runId: inv.runId } : {}) }, deps);
-        const summary = formatRunSummary(result);
-        if (ctx.hasUI) pi.sendMessage({ customType: "brainstorm", content: summary, display: true, details: result.record });
-        else process.stdout.write(`${summary}\n`);
+        const result = await brainstorm({ ...(inv.theme ? { theme: inv.theme } : {}), ...(inv.runId ? { run_id: inv.runId } : {}), offline: inv.offline }, deps);
+        show(ctx, formatRun(result, fmtFor(deps.store)), result);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        if (ctx.hasUI) ctx.ui.notify(`brainstorm failed: ${msg}`, "error");
-        else process.stderr.write(`brainstorm failed: ${msg}\n`);
+        fail(ctx, "brainstorm", e);
       } finally {
         if (ctx.hasUI) ctx.ui.setStatus("brainstorm", undefined);
       }
@@ -149,17 +191,63 @@ export default function brainstormExtension(pi: PiApi) {
     description: "Record a verdict for a brainstormed idea: /brainstorm-review <idea_id> accept|reject [reason]",
     handler: async (args, ctx) => {
       const [ideaId, verdict, ...reasonWords] = args.trim().split(/\s+/);
-      const say = (m: string, level: "info" | "error") => (ctx.hasUI ? ctx.ui.notify(m, level) : process.stdout.write(`${m}\n`));
       if (!ideaId || (verdict !== "accept" && verdict !== "reject")) {
-        say("usage: /brainstorm-review <idea_id> accept|reject [reason]", "error");
+        fail(ctx, "brainstorm-review", new Error("usage: /brainstorm-review <idea_id> accept|reject [reason]"));
         return;
       }
       const reason = reasonWords.join(" ");
       try {
-        const r = reviewIdea({ idea_id: ideaId, verdict, ...(reason ? { reason } : {}) }, storeFor().store);
-        say(`${r.idea_id}: ${r.status} — ${r.title}`, "info");
+        const store = storeFor().store;
+        const r = reviewIdea({ idea_id: ideaId, verdict, ...(reason ? { reason } : {}) }, store);
+        if (ctx.hasUI) ctx.ui.notify(formatReview(r, fmtFor(store)), "info");
+        else process.stdout.write(`${formatReview(r, fmtFor(store))}\n`);
       } catch (e) {
-        say(e instanceof Error ? e.message : String(e), "error");
+        fail(ctx, "brainstorm-review", e);
+      }
+    },
+  });
+
+  pi.registerCommand("brainstorm-triage", {
+    description: "Accept or reject pending ideas one by one: /brainstorm-triage [run_id | prefix | latest]",
+    handler: async (args, ctx) => {
+      if (!ctx.hasUI) {
+        fail(ctx, "brainstorm-triage", new Error("needs the interactive UI; use `node src/cli.ts triage` instead"));
+        return;
+      }
+      try {
+        const store = storeFor().store;
+        const run = args.trim();
+        const summary = await triage(store, run ? { run } : {}, dialogDecider(ctx, fmtFor(store)));
+        ctx.ui.notify(formatTriageSummary(summary), "info");
+      } catch (e) {
+        fail(ctx, "brainstorm-triage", e);
+      }
+    },
+  });
+
+  pi.registerCommand("brainstorm-search", {
+    description: "Search past ideas: /brainstorm-search <keywords>",
+    handler: async (args, ctx) => {
+      try {
+        const store = storeFor().store;
+        const query = args.trim();
+        const result = searchIdeas({ ...(query ? { query } : {}), limit: 20 }, store);
+        show(ctx, formatSearch(result, fmtFor(store)), result);
+      } catch (e) {
+        fail(ctx, "brainstorm-search", e);
+      }
+    },
+  });
+
+  pi.registerCommand("brainstorm-show", {
+    description: "Show one idea with its provenance: /brainstorm-show <idea_id>",
+    handler: async (args, ctx) => {
+      try {
+        const store = storeFor().store;
+        const detail = getIdea({ idea_id: args.trim() }, store);
+        show(ctx, formatDetail(detail, fmtFor(store)), detail);
+      } catch (e) {
+        fail(ctx, "brainstorm-show", e);
       }
     },
   });

@@ -88,6 +88,33 @@ function optBoolean(p: Params, key: string): boolean | undefined {
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
+// ---- 短縮 ID ---------------------------------------------------------------
+
+/**
+ * run の参照を解決する。完全一致 → `latest`（最新の run）→ 一意な前方一致の順。
+ * 見つからなければ null。前方一致が複数あれば候補付きで invalid_input。
+ */
+export function resolveRunRef(runs: readonly RunRecord[], ref: string, field: string): RunRecord | null {
+  const exact = runs.find((r) => r.run_id === ref);
+  if (exact) return exact;
+  if (ref === "latest") return runs.at(-1) ?? null;
+  const ids = [...new Set(runs.filter((r) => r.run_id.startsWith(ref)).map((r) => r.run_id))];
+  if (ids.length > 1) throw new AgentError("invalid_input", `${field} "${ref}" matches several runs; use a longer prefix`, { field, details: { candidates: ids.slice(0, 10) } });
+  return ids.length === 1 ? runs.findLast((r) => r.run_id === ids[0])! : null;
+}
+
+/** 完全な idea_id、`<run の前方一致>:<番号>`、`latest:<番号>` を完全な idea_id にする。 */
+export function resolveIdeaRef(store: HistoryStore, ref: string, field = "idea_id"): string {
+  if (store.findIdea(ref)) return ref;
+  const colon = ref.lastIndexOf(":");
+  const notFound = () => new AgentError("not_found", `unknown idea_id: ${ref} (use search_ideas to find ids)`, { field });
+  if (colon <= 0) throw notFound();
+  const run = resolveRunRef(store.loadRuns(), ref.slice(0, colon), field);
+  const id = run ? `${run.run_id}:${ref.slice(colon + 1)}` : null;
+  if (!id || !run!.ideas.some((i) => i.idea_id === id)) throw notFound();
+  return id;
+}
+
 // ---- brainstorm ------------------------------------------------------------
 
 export const BRAINSTORM_PARAMS = ["theme", "constraints", "audience", "run_id", "offline"] as const;
@@ -172,7 +199,7 @@ export function searchIdeas(raw: unknown, store: HistoryStore): AgentSearchResul
   const terms = (optString(p, "query", 200) ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const theme = optString(p, "theme", 200)?.toLowerCase();
   const tag = optString(p, "tag", 100);
-  const runId = optString(p, "run_id", 64);
+  const runRef = optString(p, "run_id", 64);
   const minScore = optNumber(p, "min_score", 0, 1);
   const limit = optNumber(p, "limit", 1, 50, true) ?? 10;
   const statusList = optStringList(p, "status", 3, 20);
@@ -189,6 +216,7 @@ export function searchIdeas(raw: unknown, store: HistoryStore): AgentSearchResul
   }
 
   const runs = store.loadRuns();
+  const runId = runRef === undefined ? undefined : (resolveRunRef(runs, runRef, "run_id")?.run_id ?? runRef);
   const matches: { pos: [number, number]; run: RunRecord; idea: IdeaRecord }[] = [];
   for (let r = runs.length - 1; r >= 0; r--) {
     const run = runs[r]!;
@@ -220,10 +248,8 @@ export function searchIdeas(raw: unknown, store: HistoryStore): AgentSearchResul
 
 export function getIdea(raw: unknown, store: HistoryStore): AgentIdeaDetail {
   const p = asParams(raw, ["idea_id"]);
-  const ideaId = reqString(p, "idea_id", 120);
-  const found = store.findIdea(ideaId);
-  if (!found) throw new AgentError("not_found", `unknown idea_id: ${ideaId} (use search_ideas to find ids)`, { field: "idea_id" });
-  const { run, idea } = found;
+  const ideaId = resolveIdeaRef(store, reqString(p, "idea_id", 120));
+  const { run, idea } = store.findIdea(ideaId)!;
   return {
     schema: SCHEMAS.idea,
     idea: toAgentIdea(run.run_id, idea),
@@ -244,12 +270,11 @@ export function getIdea(raw: unknown, store: HistoryStore): AgentIdeaDetail {
 
 export function reviewIdea(raw: unknown, store: HistoryStore): AgentReviewResult {
   const p = asParams(raw, ["idea_id", "verdict", "reason"]);
-  const ideaId = reqString(p, "idea_id", 120);
+  const ideaId = resolveIdeaRef(store, reqString(p, "idea_id", 120));
   const verdict = reqString(p, "verdict", 10);
   if (verdict !== "accept" && verdict !== "reject") throw new AgentError("invalid_input", "verdict must be accept or reject", { field: "verdict" });
   const reason = optString(p, "reason", 500);
-  const found = store.findIdea(ideaId);
-  if (!found) throw new AgentError("not_found", `unknown idea_id: ${ideaId} (use search_ideas to find ids)`, { field: "idea_id" });
+  const found = store.findIdea(ideaId)!;
   const updated = store.review(ideaId, verdict === "accept" ? "accepted" : "rejected", reason ? { reason } : {});
   return {
     schema: SCHEMAS.review,

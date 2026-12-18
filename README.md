@@ -46,35 +46,53 @@ node src/cli.ts run --json                    # Print results as JSON (schema br
 node src/cli.ts run --theme "local transport" \
   --constraint "no smartphone required" --constraint "budget under 100k JPY" \
   --audience "elderly people living alone"
+
+# Keep a request you repeat in a YAML brief (same keys as the brainstorm tool)
+node src/cli.ts run --brief briefs/example.yaml
 ```
+
+In a brief, command-line flags take precedence, and `--constraint` adds to the brief's constraints. See [briefs/example.yaml](briefs/example.yaml).
 
 Example output:
 
 ```text
-run_id: live-cli-1
-seeds: [rss:news-nhk] Typhoon No. 13 impacts will continue for some time … | [statistics] Many public school teachers work over 45 hours of overtime a month
-facets: Individuals running small side businesses / Replace with sharing and mutual aid / Communities with fewer than 5,000 residents / Inversion (flip assumptions or roles)
-ideas: 15 generated, 0 repelled, 0 not viable
+run 9de84901  2026-12-18 18:29   テーマ: なし
+  シード    [rss:news-nhk] 台風13号 影響は長時間続く … | [statistics] …
+  発散軸    対象 … / 介入 … / 制約 … / 思考 …
+  生成 15 件 → 類似で棄却 0 / 成立条件不足 2 / 選出 4
 
-Shared childcare task calendar  (live-cli-1:7)
-  …
-  Who: Entrepreneurs with children and people without children / Cost: time / How: …
-  total 0.69  novelty 0.59  feasibility 0.70  impact 0.80  maxSim 0.22
+ 1. 子育てタスク共有カレンダー  9de84901:7  pending
+    …
+    誰の　 子育て中の事業主と非子育て層
+    コスト 時間
+    どう　 …
+    推定 0.69（新規性 0.59・実現性 0.70・インパクト 0.80）  過去案との類似 0.22
 
-[WILDCARD] Mutual weather-buffer savings circle  (live-cli-1:2)
-  …
+ W. [ワイルドカード] 互い天候緩衡貯蓄サークル  9de84901:2  pending
+    …
+
+次の一手:
+  node src/cli.ts triage --run-id 9de84901    # 選出案を仕分ける
+  node src/cli.ts report --run-id 9de84901    # HTML で見る
 ```
 
-Free models can take several minutes per run. Progress is printed to standard error.
+Human-readable output uses Japanese labels because the ideas themselves are Japanese. Scores are estimates by the scoring model. Free models can take several minutes per run. Progress is printed to standard error; in a terminal it shows the step number and elapsed time, for example `[3/5 生成] … (1:42)`.
+
+### Idea IDs
+
+Ideas are shown with short IDs such as `9de84901:7` (a run ID prefix and the idea number). Every command accepts the full ID, a unique run ID prefix, or `latest:<n>` for the newest run. `--run-id` in `search`, `triage` and `report` also accepts a prefix or `latest`.
 
 ### Review ideas
 
 Selected ideas are saved as `pending`. Accepting an idea makes the facets used for that run more likely to be sampled in future runs.
 
 ```bash
-node src/cli.ts review live-cli-1:7 accept --reason "cheap to pilot"
-node src/cli.ts review live-cli-1:2 reject
+node src/cli.ts triage                     # Walk through every pending idea
+node src/cli.ts triage --run-id latest     # Only the newest run
+node src/cli.ts review 9de84901:7 accept --reason "cheap to pilot"   # One idea at a time
 ```
+
+`triage` shows one idea at a time. Press `a` (accept) or `r` (reject) and then type an optional reason, `s` to skip, `d` for seeds, facets and score details, or `q` to stop. Each decision is saved immediately, so stopping early keeps what you decided. Run `review` again to change a decision.
 
 ### Browse history and saturation clusters
 
@@ -82,8 +100,18 @@ node src/cli.ts review live-cli-1:2 reject
 node src/cli.ts history --limit 5     # Recent runs and selected ideas
 node src/cli.ts clusters --refresh    # Common patterns (anti-patterns for the next run)
 node src/cli.ts search --query "childcare" --min-score 0.6   # Search past ideas (no model calls)
-node src/cli.ts show live-cli-1:7     # Full idea with seeds, facets, scores and review log
+node src/cli.ts show latest:7         # Full idea with seeds, facets, scores and review log
 ```
+
+### Share results as HTML
+
+```bash
+node src/cli.ts report                       # All runs → data/reports/brainstorm-<timestamp>.html
+node src/cli.ts report --run-id latest       # One run
+node src/cli.ts report --out ideas.html      # Choose the output file
+```
+
+The report is a single HTML file with no external resources, so you can open it offline or send it to someone. It has a keyword and status filter, and buttons that copy the `review` command for each idea. The report does not change the history.
 
 `search` returns pending and accepted ideas by default; add `--status rejected` to include discarded candidates.
 
@@ -116,6 +144,9 @@ Inside pi, use these commands:
 |---|---|
 | `/brainstorm [theme] [--run-id ID] [--mock] [--offline]` | Run the pipeline and show results |
 | `/brainstorm-review <idea_id> accept\|reject [reason]` | Record your decision |
+| `/brainstorm-triage [run]` | Accept or reject pending ideas one by one in dialogs |
+| `/brainstorm-search <keywords>` | Search past ideas |
+| `/brainstorm-show <idea_id>` | Show one idea with its provenance |
 
 Agents can call these tools. Each returns the same JSON as the CLI `--json` output; errors are returned as `brainstorm.error.v1` results.
 

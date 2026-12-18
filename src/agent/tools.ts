@@ -27,7 +27,10 @@ export type AgentTool = {
 export type ToolOutcome = { ok: true; result: object } | { ok: false; result: AgentErrorResult };
 
 const STATUS_ENUM = { type: "string", enum: ["pending", "accepted", "rejected"] };
-const IDEA_ID = { type: "string", description: "idea_id as returned by brainstorm or search_ideas, e.g. \"<run_id>:3\"." };
+const IDEA_ID = {
+  type: "string",
+  description: "idea_id as returned by brainstorm or search_ideas (\"<run_id>:3\"). Short forms are accepted: a unique run_id prefix (\"9de84901:3\") or the newest run (\"latest:3\").",
+};
 
 export const AGENT_TOOLS: readonly AgentTool[] = [
   {
@@ -89,7 +92,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         tag: { type: "string", maxLength: 100, description: "Exact tag." },
         status: { type: "array", items: STATUS_ENUM, maxItems: 3, description: "Statuses to include. Default [\"pending\", \"accepted\"]. Add \"rejected\" to include repelled, non-viable and unselected candidates." },
         min_score: { type: "number", minimum: 0, maximum: 1, description: "Minimum model-estimated total score. Unscored ideas are excluded when set." },
-        run_id: { type: "string", maxLength: 64, description: "Only ideas from this run." },
+        run_id: { type: "string", maxLength: 64, description: "Only ideas from this run. Accepts a unique prefix or \"latest\"." },
         limit: { type: "integer", minimum: 1, maximum: 50, description: "Page size, default 10." },
         cursor: { type: "string", description: "next_cursor from the previous page." },
       },

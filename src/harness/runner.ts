@@ -202,26 +202,3 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
 
   return { record, selected: [...selection.top, ...selection.wildcards].map((s) => ideas[ids.indexOf(s.id)]!) };
 }
-
-export function formatRunSummary(result: RunResult): string {
-  const { record, selected } = result;
-  const lines = [
-    `run_id: ${record.run_id}`,
-    `seeds: ${record.seeds.map((s) => `[${s.source}] ${s.text}`).join(" | ")}`,
-    `facets: ${record.facets.target} / ${record.facets.intervention} / ${record.facets.constraint} / ${record.facets.operator}`,
-    `ideas: ${record.ideas.length} generated, ${record.ideas.filter((i) => i.reject_reason === "similarity").length} repelled, ${record.ideas.filter((i) => i.reject_reason === "viability").length} not viable`,
-    "",
-  ];
-  for (const i of selected) {
-    const s = i.scores;
-    lines.push(
-      `${i.is_wildcard ? "[WILDCARD] " : ""}${i.idea.title}  (${i.idea_id})`,
-      `  ${i.idea.summary}`,
-      `  誰の: ${i.idea.who} / どのコスト: ${i.idea.cost} / どう: ${i.idea.how}`,
-      s ? `  total ${s.total.toFixed(2)}  novelty ${s.novelty.toFixed(2)}  feasibility ${s.feasibility.toFixed(2)}  impact ${s.impact.toFixed(2)}  maxSim ${i.max_similarity.toFixed(2)}` : "",
-      "",
-    );
-  }
-  if (record.errors.length > 0) lines.push(`errors: ${record.errors.map((e) => `${e.stage}${e.model ? `[${e.model}]` : ""}: ${e.message}`).join("; ")}`);
-  return lines.join("\n").trimEnd();
-}

@@ -195,5 +195,5 @@ test("CLI --json prints only contract JSON to stdout and uses the documented exi
   assert.equal(JSON.parse(conflict.stdout).error.code, "run_id_conflict");
 
   const text = execFileSync(process.execPath, [join(ROOT, "src/cli.ts"), "search", "--data", data, "--status", "rejected"], { encoding: "utf8" });
-  assert.match(text, /of \d+\)/);
+  assert.match(text, /件中 \d+ 件/);
 });
