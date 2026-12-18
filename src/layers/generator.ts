@@ -66,6 +66,8 @@ export function normalizeIdea(raw: unknown): Idea | null {
 const LABELS = { 誰の: "who", どのコスト: "cost", どう: "how", 型: "tags" } as const;
 const LABEL_LINE = /^[-*\s]*\**\s*(誰の|どのコスト|どう|型)\s*\**\s*[:：]\s*\**\s*(.*?)\s*$/;
 const HEADING = /^(?:#{2,4}\s+(.+?)|\*\*(.+?)\*\*)\s*#*\s*$/;
+/** 本文の途中に続けて書かれたラベル（「…減らす。誰の: …。どのコスト: …」）の手前。文の切れ目の後だけを見る。 */
+const INLINE_LABEL = /(?<=[。．！？!?）)」』]\s*)(?=\**(?:誰の|どのコスト|どう|型)\**\s*[:：])/g;
 
 function cleanHeading(text: string): string {
   return text.replace(/\*\*/g, "").replace(/^(?:案\s*)?\d+\s*[.．:：、)]\s*/, "").replace(/^「([^「」]*)」$|^『([^『』]*)』$/, "$1$2").trim();
@@ -79,6 +81,7 @@ function firstSentence(text: string): string {
 
 /**
  * 生成プロンプトの形（`### 案名`・本文・`誰の:`/`どのコスト:`/`どう:`/`型:` の行）で書かれた自由記述を、モデルを呼ばずに Idea にする。
+ * 思考を有効にした qwen3 はラベルを改行せず本文に続けて書くことがあるので、文の切れ目の後のラベルでも行を分ける。
  * ラベル行が無い・空の値は空文字のまま返す（成立条件チェックで落ちる。推測で埋めない）。
  * 見出しが 1 つも無ければ空配列を返し、呼び出し側がモデルでの構造化に切り替える。
  */
@@ -103,7 +106,7 @@ export function parseLabeledIdeas(freeText: string): Idea[] {
     }
     cur = null;
   };
-  for (const raw of freeText.split("\n")) {
+  for (const raw of freeText.split("\n").flatMap((l) => l.split(INLINE_LABEL))) {
     const line = raw.trim();
     const heading = HEADING.exec(line);
     if (heading && !LABEL_LINE.test(line)) {

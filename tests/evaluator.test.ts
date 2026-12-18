@@ -98,6 +98,22 @@ test("parseLabeledIdeas reads the prompt's labelled blocks without a model and l
   assert.equal(parseLabeledIdeas("### 空き家の壁に「夜間パーキング」\n本文。")[0]!.title, "空き家の壁に「夜間パーキング」", "only brackets around the whole title are removed");
 });
 
+test("parseLabeledIdeas reads labels written inline after the body", () => {
+  const [inline] = parseLabeledIdeas(
+    "### 夜勤バスの札\n終点で札を受け取る。札が次の便の席になる。誰の: 夜勤明けに終バスを逃す工場の作業員。どのコスト：始発まで駅で待つ 2 時間。 どう: 札の席で座って帰れる。型: 物理トークン、予約",
+  );
+  assert.deepEqual(inline, {
+    title: "夜勤バスの札",
+    summary: "終点で札を受け取る。",
+    mechanism: "札が次の便の席になる。",
+    who: "夜勤明けに終バスを逃す工場の作業員。",
+    cost: "始発まで駅で待つ 2 時間。",
+    how: "札の席で座って帰れる。",
+    tags: ["物理トークン", "予約"],
+  });
+  assert.equal(parseLabeledIdeas("### 案\nどうしても乗り遅れる人の話。誰の:だれか")[0]!.mechanism, "どうしても乗り遅れる人の話。", "a word starting with a label name is body text");
+});
+
 test("generateIdeas structures labelled output in code and asks the model only for free text it cannot read", async () => {
   const steps: string[] = [];
   const llm = (diverge: string): LlmClient => ({
