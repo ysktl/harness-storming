@@ -21,7 +21,8 @@ export type ErrorCode =
   | "run_failed" // すべての生成モデルが失敗した（記録は残る）
   | "aborted" // キャンセルされた
   | "forbidden" // principal の役割にその権限が無い（config/rbac.yaml）
-  | "quota_exceeded"; // principal の直近 1 時間の run 数が上限に達した
+  | "quota_exceeded" // principal の直近 1 時間の run 数が上限に達した
+  | "environment"; // 実行環境の問題（データディレクトリに書けない、pi が無い）。設定や環境を直して再実行する
 
 export class AgentError extends Error {
   readonly code: ErrorCode;

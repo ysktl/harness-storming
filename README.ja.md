@@ -146,6 +146,7 @@ node src/cli.ts loop --runs 20 --theme "地域交通" --mock --offline
 | 2 | 入力の誤り、またはこの版で扱えない条件 | `invalid_input`, `unsupported_option` |
 | 3 | 存在しない ID、または別条件での `run_id` の再利用 | `not_found`, `run_id_conflict` |
 | 4 | `config/rbac.yaml` で許可されていない、または 1 時間あたりの run 数の上限に達した | `forbidden`, `quota_exceeded` |
+| 5 | データディレクトリに書けない、または pi が無い。モデルを呼ぶ前に確かめる | `environment` |
 
 出力のスコアは採点モデルによる推定値で、測定値ではありません。
 
@@ -228,7 +229,7 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 
 モデルが呼ぶ pi のツールは、常に principal `agent`（既定では役割 `operator`、1 時間に 10 run まで）として動きます。CLI と pi のスラッシュコマンドは `$BRAINSTORM_PRINCIPAL`、なければ OS のユーザ名として動きます。一覧に無い名前は `default` の役割になり、ローカル利用向けに `admin` にしてあります。run と採否には principal が `actor` として記録されます。principal は起動した側が名乗るもので、認証はしません。共有のマシンでは `default` を `viewer` にし、起動設定で `BRAINSTORM_PRINCIPAL` を固定してください。
 
-**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで（`BRAINSTORM_DATA` で別のディレクトリにできます）、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。アプリのコンテナは外に出られない内部ネットワークにだけいて、外向き通信は `egress-proxy` を通ります。通すのは `EGRESS_ALLOW`（既定は `openrouter.ai`）と `config/seeds.yaml` の RSS のホストだけで、判断はすべてログに残ります。コンテナの中では Node の権限モデルで、読めるのをアプリのディレクトリに、書けるのを `data/` に絞ります。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
+**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで（`BRAINSTORM_DATA` で別のディレクトリにできます）、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。アプリのコンテナは外に出られない内部ネットワークにだけいて、外向き通信は `egress-proxy` を通ります。通すのは `EGRESS_ALLOW`（既定は `openrouter.ai`）と `config/seeds.yaml` の RSS のホストだけで、判断はすべてログに残ります。コンテナの中では Node の権限モデルで、読めるのをアプリと pi のパッケージに、書けるのを `data/` と一時的なホームに絞ります。pi も同じ制限を引き継ぎます。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
 
 ```bash
 mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
@@ -237,9 +238,18 @@ docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 docker compose run --rm brainstorm-offline        # ネットワーク無しでモック実行
 ```
 
+rootless podman では `compose.podman.yaml` も重ねます。rootless podman はコンテナの uid をホストの別の uid に写すので、これが無いとコンテナから `data/` に書けません。上書きファイルは、ホストの利用者の uid をそのままコンテナに写します（root にはなりません）。
+
+```bash
+podman-compose -f compose.yaml -f compose.podman.yaml build brainstorm
+podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
+```
+
+以前の版で pod が作られている場合は、最初に一度 `podman-compose down` を実行してください。
+
 冷却状態は `data/model_health.json` に保存されるので、402 を返したモデルは後のプロセスでも避けます。`facet_stats.json` の更新はロックするので、複数の `loop` プロセスで同じ履歴を使えます。
 
-イメージは npm から pi を入れ、pi が `OPENROUTER_API_KEY` と `HTTPS_PROXY` を読むことを前提にしています。モックだけで使うなら `--build-arg INSTALL_PI=0` でビルドします。
+イメージは npm から pi を入れます。pi は `OPENROUTER_API_KEY` を読み、プロキシを通って外に出ます（ダミーの鍵で、`egress-proxy` 経由で OpenRouter が 401 を返すことを確かめました）。モックだけで使うなら `--build-arg INSTALL_PI=0` でビルドし、pi 入りのイメージを上書きしないよう別のタグ（例 `harness-storming:ci`）を付けます。
 
 ## 保存されるデータ
 
@@ -266,6 +276,9 @@ docker compose run --rm brainstorm-offline        # ネットワーク無しで�
 |---|---|
 | `402 … requires more credits` | モデルのクレジット不足。`routing.fallback_models` へ自動で切り替わる。そのモデルを使わないようにするには、`generator_models` を `:free` のモデルに変えるか、クレジットを追加する |
 | `429 … rate-limited upstream` | 無料モデルの混雑。そのモデルを冷却し、次の代替モデルへ切り替わる。すべて冷却中なら待って再試行する |
+| `error (environment): cannot write …/data/history.jsonl` | コンテナのユーザがデータディレクトリに書けない。rootless podman なら `-f compose.podman.yaml` を加える |
+| `error (environment): pi was not found` | pi の入っていないイメージ。`docker compose build brainstorm` で作り直す |
+| `authentication failed … check the API key` | `secrets/openrouter_api_key` の鍵が誤っている。再試行もモデルの切替もせずに止まる |
 | `error (forbidden)` / `error (quota_exceeded)` | principal に権限が無いか、1 時間あたりの run 数を使い切った。`config/rbac.yaml` を確認する |
 | `Response was truncated` | モデルの出力上限。`ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
 | `seed source … unavailable` | RSS 取得に失敗。静的シードで自動的に代替される |

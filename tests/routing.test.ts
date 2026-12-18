@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { childEnv } from "../src/adapters/llm.ts";
+import { childEnv, locatePi, withoutNodeWarnings } from "../src/adapters/llm.ts";
 import { BudgetExceededError, CallBudget, type Clock, RateLimitedLlm, RateLimiter, RateLimitWaitError } from "../src/adapters/ratelimit.ts";
-import { AllModelsCoolingError, classifyFailure, RoutedLlm } from "../src/adapters/router.ts";
+import { AllModelsCoolingError, AuthFailedError, classifyFailure, RoutedLlm } from "../src/adapters/router.ts";
+import { withRetry } from "../src/harness/state.ts";
 import { runBrainstorm } from "../src/harness/runner.ts";
 import type { ChatPrompt, LlmClient, LlmEvent, LlmOptions } from "../src/harness/types.ts";
 import { mockDeps } from "./helpers.ts";
@@ -147,4 +148,25 @@ test("ideas record the model that actually answered, and the failed model is rep
 test("the pi subprocess only receives allow-listed environment variables", () => {
   const env = childEnv({ PATH: "/bin", HOME: "/h", LC_ALL: "C", PI_HOME: "/p", OPENROUTER_API_KEY: "k", HTTPS_PROXY: "http://proxy", GITHUB_TOKEN: "secret", AWS_SECRET_ACCESS_KEY: "s" });
   assert.deepEqual(Object.keys(env).sort(), ["HOME", "HTTPS_PROXY", "LC_ALL", "OPENROUTER_API_KEY", "PATH", "PI_HOME"]);
+});
+
+test("a 401 fails fast: no switch to another model and no retry", async () => {
+  const inner = scripted({ a: ['401: {"message":"Invalid API key"}'] });
+  const router = new RoutedLlm(inner, { fallbacks: ["b"], cooldownMs: COOLDOWN });
+  let attempts = 0;
+  await assert.rejects(
+    withRetry(() => (attempts++, router.complete("a", PROMPT, OPTS)), { retries: 2, baseDelayMs: 0 }),
+    (e) => e instanceof AuthFailedError && /check the API key/.test(e.message),
+  );
+  assert.equal(attempts, 1);
+  assert.deepEqual(inner.calls, ["a"]);
+  assert.deepEqual(router.cooling(), {}, "an auth failure does not cool the model");
+});
+
+test("pi errors drop Node's own warnings; locatePi finds executables on PATH", () => {
+  const stderr = "(node:60) [PERM0002] SecurityWarning: The flag --allow-child-process must be used with extreme caution.\n(Use `node --trace-warnings ...` to show where the warning was created)\n401: invalid key";
+  assert.equal(withoutNodeWarnings(stderr), "401: invalid key");
+  assert.ok(locatePi("sh"));
+  assert.equal(locatePi("definitely-not-installed-xyz"), null);
+  assert.equal(locatePi("/nonexistent/pi"), null);
 });

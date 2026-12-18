@@ -148,7 +148,7 @@ default: { role: admin }
 
 オフラインの確認用に `network_mode: none` のサービス（`brainstorm-offline`）も用意する。
 
-**2. Node の権限モデル** — コンテナの中では `node --permission` で起動する。読めるのはアプリのディレクトリ、書けるのは `data/` だけにする。子プロセスは pi の起動にだけ必要なので `--allow-child-process` を付ける。`--allow-addons` と `--allow-worker` は付けない。子プロセスは Node の権限モデルの外で動くので、pi に対する境界はコンテナ（1）と環境変数の絞り込み（3）が受け持つ。
+**2. Node の権限モデル** — コンテナの中では `node --permission` で起動する。読めるのはアプリのディレクトリ、書けるのは `data/` だけにする。子プロセスは pi の起動にだけ必要なので `--allow-child-process` を付ける。`--allow-addons` と `--allow-worker` は付けない。権限モデルは子プロセスの node（pi）にも引き継がれる（S9 で実機で確かめた。当初は「外で動く」と誤って書いていた）。そのため pi に読ませるのは、自分のパッケージ・一時的なホーム・pi が探しに行く存在しない 2 つのパス（`/.agents/skills`・`/.git`）だけで、書けるのは `data/` とホームだけになる。
 
 **3. pi 子プロセスの環境変数** — `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`PATH` `HOME` `LANG` `LC_*` `TMPDIR` `XDG_*` `PI_*` `OPENROUTER_API_KEY` と proxy・CA 証明書の設定）。ホストにある他サービスのトークンは渡らない。pi は今までどおり `--no-tools --no-extensions --no-mcp` などで、ツール実行を一切しない状態で呼ぶ。
 
@@ -277,3 +277,28 @@ CPU プロファイルでは、変更前の時間の 60% がコサイン類似�
 - **呼び出せないものは再試行しない:** pi が見つからないとき（`ENOENT`）と予算切れは、待っても直らないので再試行しない。
 
 構造化（自由記述 → JSON）の呼び出しを生成モデルをまたいでまとめる案は採らなかった。仕様の「自由記述で生成し、別ステップで構造化する」は守れるが、出力が長くなり、`max_tokens`（4000）で途中で切れる恐れがある。
+
+## S9. rootless podman での実機確認と修正（2026-12-18）
+
+利用者が `podman-compose run --rm brainstorm run` を実行したところ、次の 2 つで失敗した。
+
+| 症状 | 原因 | 修正 |
+|---|---|---|
+| `spawn pi ENOENT` | 検証用に `INSTALL_PI=0` で組んだイメージが、同じタグ `harness-storming:local` で残っていた。compose はタグがあれば組み直さない | compose のイメージ名を `BRAINSTORM_IMAGE` で変えられるようにし、CI と `ci-container-check.sh` は `harness-storming:ci` を使う。CLI は実モデルの run の前に pi の有無を確かめる（`environment`、終了コード 5） |
+| `EACCES: /app/data/history.jsonl` | rootless podman はコンテナの uid 1000 をホストの subuid に写すので、ホストの `data/` に書けない | `compose.podman.yaml`（`userns_mode: keep-id`、pod なし）。CLI はモデルを呼ぶ前にデータディレクトリに書けるか確かめる |
+
+直したあと、ダミーの鍵で同じコマンドを通した。
+
+- pi が見つかり、`OPENROUTER_API_KEY` を読み、`egress-proxy` を通って OpenRouter に届いた（プロキシのログに `openrouter.ai:443 allowed`）。OpenRouter はダミーの鍵に 401 を返した。これで「pi が `OPENROUTER_API_KEY` と `HTTPS_PROXY` を読む」という前提が確かめられた。
+- 結果は、ホストの利用者の権限で使い捨ての `BRAINSTORM_DATA` に書かれた。
+- `COMPOSE="podman-compose -f compose.yaml -f compose.podman.yaml" scripts/ci-container-check.sh` もすべて通った。
+
+途中でわかったこと:
+
+- Node の権限モデルは子プロセスの node（pi）にも引き継がれる。pi は `--no-skills` でも上位ディレクトリの `.agents/skills` と `.git` を探すので、その 2 つのパスだけ読ませる。CLI の pi の有無の確認も権限モデルに阻まれるので、entrypoint が pi の実体のパスを `PI_BIN` に入れ、そのパッケージだけを読めるようにする。
+- 401（鍵の誤り）は、どのモデルでも同じ鍵を使うので、切替も再試行もせずに止める（`AuthFailedError`）。以前は 1 モデルにつき 3 回呼んでいた。
+- pi のエラーメッセージから、Node が出す定型の警告（SecurityWarning）を除く。
+
+ほかに、検証の後始末の不備が 2 つあった。どちらも直した。
+
+- 最初の版の `ci-container-check.sh` が、リポジトリの `data/` を 777 にし、ダミーの `secrets/openrouter_api_key` を残していた。`data/` は 755 に戻し、ダミーの鍵は消した。今のスクリプトは、使い捨ての data とダミーの鍵（`OPENROUTER_KEY_FILE`）だけを使う。

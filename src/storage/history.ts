@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyReward } from "../layers/facet_sampler.ts";
 import type { ClusterCache, FacetStats, HistoryEvent, ReviewRecord, RunRecord, VectorEntry } from "../harness/types.ts";
@@ -74,6 +74,22 @@ export class HistoryStore {
     mkdirSync(dir, { recursive: true });
     this.history = new JsonlTail(join(dir, "history.jsonl"));
     this.vectors = new JsonlTail(join(dir, "vectors.jsonl"));
+  }
+
+  /**
+   * 書き込める状態か確かめ、書けないパスを返す（書けるなら null）。モデルを呼ぶ前に確かめ、
+   * 結果を保存できずに呼び出しを無駄にするのを防ぐ。
+   */
+  unwritablePath(): string | null {
+    const names = ["history.jsonl", "vectors.jsonl", "facet_stats.json", "clusters.json", "model_health.json"];
+    for (const p of [this.dir, ...names.map((n) => this.path(n)).filter((p) => existsSync(p))]) {
+      try {
+        accessSync(p, constants.W_OK);
+      } catch {
+        return p;
+      }
+    }
+    return null;
   }
 
   private path(name: string): string {

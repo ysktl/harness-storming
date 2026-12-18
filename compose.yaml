@@ -6,10 +6,13 @@
 #   docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 #   docker compose run --rm brainstorm-offline              # ネットワーク無しでモック実行
 #
+# rootless podman では compose.podman.yaml も重ねる（data/ に書けるよう、コンテナの uid をホストの利用者に合わせる）:
+#   podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
+#
 # brainstorm は外へ出られない内部ネットワーク（sandbox）にだけいて、外向き通信は egress-proxy を通る。
 # egress-proxy が通すのは EGRESS_ALLOW のホストと config/seeds.yaml の rss ソースのホストだけ。
 x-hardening: &hardening
-  image: harness-storming:local
+  image: ${BRAINSTORM_IMAGE:-harness-storming:local}
   user: "1000:1000"
   read_only: true                      # ルート FS は書き込み禁止
   cap_drop: [ALL]
@@ -64,4 +67,4 @@ networks:
 
 secrets:
   openrouter_api_key:
-    file: ./secrets/openrouter_api_key
+    file: ${OPENROUTER_KEY_FILE:-./secrets/openrouter_api_key}

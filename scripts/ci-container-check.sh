@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 # コンテナの最小権限と egress の許可リストを、compose.yaml の設定そのもので確かめる（CI 用）。
-# 前提: harness-storming:local がビルド済み。docker compose（または podman compose）が使える。
+# 前提: イメージ $BRAINSTORM_IMAGE（既定 harness-storming:ci、pi なしでよい）がビルド済み:
+#   docker build --build-arg INSTALL_PI=0 -t harness-storming:ci .
+# 手元の harness-storming:local（pi 入り）は上書きしない。rootless podman なら:
+#   COMPOSE="podman-compose -f compose.yaml -f compose.podman.yaml" scripts/ci-container-check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 COMPOSE=${COMPOSE:-docker compose}
 
-# 手元の履歴（./data）を汚さないよう、使い捨ての data を使う。コンテナの uid 1000 が書けるようにする。
+export BRAINSTORM_IMAGE=${BRAINSTORM_IMAGE:-harness-storming:ci}
+# 手元の履歴（./data）と secrets/ に触れないよう、使い捨ての data とダミーの鍵を使う。
 BRAINSTORM_DATA=$(mktemp -d)
-export BRAINSTORM_DATA
+OPENROUTER_KEY_FILE=$(mktemp)
+export BRAINSTORM_DATA OPENROUTER_KEY_FILE
+printf 'sk-dummy' > "$OPENROUTER_KEY_FILE"
+# rootful docker ではコンテナの uid 1000 がホストの別ユーザなので、使い捨ての data だけ書けるようにする。
+# rootless podman（compose.podman.yaml の keep-id）では不要だが、害はない。
 chmod 777 "$BRAINSTORM_DATA"
-mkdir -p secrets
-created_secret=0
-if [ ! -f secrets/openrouter_api_key ]; then printf 'sk-dummy' > secrets/openrouter_api_key; created_secret=1; fi
 cleanup() {
   $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
-  [ "$created_secret" = 1 ] && rm -f secrets/openrouter_api_key
-  rm -rf "$BRAINSTORM_DATA" 2>/dev/null || true
+  rm -rf "$BRAINSTORM_DATA" "$OPENROUTER_KEY_FILE" 2>/dev/null || true
 }
 trap cleanup EXIT
 

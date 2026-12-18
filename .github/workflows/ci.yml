@@ -33,6 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build image (without pi)
-        run: docker build --build-arg INSTALL_PI=0 -t harness-storming:local .
+        run: docker build --build-arg INSTALL_PI=0 -t harness-storming:ci .
       - name: Check the sandbox and the egress proxy
         run: scripts/ci-container-check.sh

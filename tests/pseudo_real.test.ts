@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -71,8 +71,22 @@ test("CLI with the pi subprocess: 429 with retry-after cools only for that long;
   assert.ok(remaining > 0 && remaining <= 7_000, `cooldown follows retry-after (${remaining} ms)`);
 
   const broken = cli(["run", "--offline", "--json"], mkdtempSync(join(tmpdir(), "pseudo-broken-")), { PI_BIN: join(ROOT, "tests/fixtures/does-not-exist") });
-  assert.equal(broken.status, 1);
-  assert.equal(JSON.parse(broken.stdout).error.code, "run_failed");
+  assert.equal(broken.status, 5, "missing pi is caught before any model call");
+  assert.equal(JSON.parse(broken.stdout).error.code, "environment");
+  assert.equal(JSON.parse(broken.stdout).error.field, "pi");
+});
+
+test("CLI: an unwritable data directory is reported before any model call", { skip: process.getuid?.() === 0 }, () => {
+  const data = mkdtempSync(join(tmpdir(), "pseudo-ro-"));
+  const log = join(mkdtempSync(join(tmpdir(), "pseudo-ro-log-")), "calls.jsonl");
+  writeFileSync(join(data, "history.jsonl"), "");
+  chmodSync(join(data, "history.jsonl"), 0o444);
+  const res = cli(["run", "--offline", "--json"], data, { PI_FAKE_LOG: log });
+  assert.equal(res.status, 5, res.stderr);
+  const err = JSON.parse(res.stdout).error;
+  assert.equal(err.code, "environment");
+  assert.match(err.message, /history\.jsonl/);
+  assert.ok(!existsSync(log), "no model was called");
 });
 
 // ---- pi 拡張（PiRegistryLlm）-----------------------------------------------

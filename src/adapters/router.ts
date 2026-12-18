@@ -27,6 +27,13 @@ function retryAfterMs(error: unknown): number | null {
 
 export class AllModelsCoolingError extends Error {}
 
+const AUTH_FAILURE = /\b401\b|invalid api key|unauthori[sz]ed/i;
+
+/** 認証の失敗。鍵はどのモデルも共通なので、別モデルへの切替も再試行もしない。 */
+export class AuthFailedError extends Error {
+  readonly retryable = false;
+}
+
 /**
  * 失敗したモデルを冷却し、要求モデル → fallback_models の順で冷却中でないモデルに切り替える。
  * 冷却状態はこのインスタンス（= プロセスや loop）の中で共有する。
@@ -73,6 +80,8 @@ export class RoutedLlm implements LlmClient {
         if (m !== model) options.onEvent?.({ kind: "served", requested: model, model: m });
         return text;
       } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (AUTH_FAILURE.test(message)) throw new AuthFailedError(`authentication failed for ${m}; check the API key (secrets/openrouter_api_key or pi auth): ${message}`);
         const failure = options.signal?.aborted ? null : classifyFailure(e);
         if (failure === null) throw e;
         const cooldownMs = retryAfterMs(e) ?? this.cooldownMs[failure];

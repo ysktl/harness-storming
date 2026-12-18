@@ -18,7 +18,7 @@ node src/cli.ts review <idea_id> accept|reject [--reason R]
 node src/cli.ts search [--query Q] [--json] / show <idea_id> [--json]
 node src/cli.ts triage [--run-id latest] / report [--out F] / run --brief briefs/example.yaml
 node src/cli.ts loop [--runs N] [--duration 30m] [--concurrency C] [--max-calls N]   # 量産
-docker compose run --rm brainstorm-offline   # 最小権限コンテナ（compose.yaml）
+docker compose run --rm brainstorm-offline   # 最小権限コンテナ（compose.yaml）。rootless podman は -f compose.podman.yaml を重ねる
 pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm-review, brainstorm / search_ideas / get_idea / review_idea ツール
 ```
 
@@ -31,6 +31,7 @@ pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm
 - モデル呼び出しは `RoutedLlm`（自動切替）→ `RateLimitedLlm`（provider ごとの rpm・同時数と呼び出し予算）→ 実体の順に重ねる（`src/adapters/router.ts` の `buildLlmStack`）。コアに切替や流量制限を入れない。設計は `docs/security-throughput-plan.md`。
 - 権限は `config/rbac.yaml` と `src/agent/authz.ts`。書き込み（run・loop・review）はユースケース層で `authorize` し、読み取りは各入口で確かめる。pi のツールは principal `agent` で動く。新しい入口やツールを足したら権限の確認も足す。
 - `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`childEnv`）。偽 pi（`tests/fixtures/fake-pi.ts`）の制御用変数は許可リストを通るよう `PI_` で始める。
+- コンテナ内では Node の権限モデルが pi にも引き継がれる。pi に要る読み書きは `docker/entrypoint.sh` で足す。検証用に pi なしのイメージを組むときは `harness-storming:local` を上書きしない（`harness-storming:ci` を使う）。
 - `facet_stats.json` と `model_health.json` の読み書きは `withFileLock` の中で行う（`updateStats` / `mergeModelHealth`）。`loadStats` → `saveStats` を直接つながない。
 - 設定（`config/*.yaml`）と LLM 出力の検証は境界（`config.ts`, `generator.ts` の `extractJsonArray`/`normalizeIdea`）でだけ行う。
 - プロンプトは `src/prompts/*.md`。先頭の `<!-- step: … -->` マーカーは `MockLlm` が役割判定に使うので消さない。

@@ -146,6 +146,7 @@ node src/cli.ts loop --runs 20 --theme "local transport" --mock --offline
 | 2 | Invalid input or an option this version does not support | `invalid_input`, `unsupported_option` |
 | 3 | Unknown ID, or a `run_id` reused with different inputs | `not_found`, `run_id_conflict` |
 | 4 | Not permitted by `config/rbac.yaml`, or the hourly run quota is used up | `forbidden`, `quota_exceeded` |
+| 5 | The data directory is not writable, or pi is missing. Checked before any model call. | `environment` |
 
 Scores in the output are estimates by the scoring model, not measurements.
 
@@ -228,7 +229,7 @@ The design is in [`docs/security-throughput-plan.md`](docs/security-throughput-p
 
 The pi tools that the model calls always act as the principal `agent` (role `operator`, 10 runs per hour by default). The CLI and pi slash commands act as `$BRAINSTORM_PRINCIPAL`, or the OS user name. Names not listed get the `default` role, which is `admin` for local use. Runs and reviews record the principal as `actor`. Principals are asserted by whoever starts the process. They are not authenticated, so on a shared machine set `default` to `viewer` and fix `BRAINSTORM_PRINCIPAL` in the launcher.
 
-**Container sandbox.** `compose.yaml` runs the CLI as a non-root user with a read-only root file system, no Linux capabilities, `no-new-privileges`, and limits on processes, memory and CPU. Only `data/` is writable (`BRAINSTORM_DATA` selects another directory), `config/` is mounted read-only, and the API key comes from a secret file. The app container sits on an internal network with no route out; outgoing traffic goes through `egress-proxy`, which allows only `EGRESS_ALLOW` (default `openrouter.ai`) and the RSS hosts in `config/seeds.yaml`, and logs every decision. Inside the container, Node's permission model limits reads to the app and writes to `data/`. The pi subprocess only receives allow-listed environment variables, so other credentials on the host are not passed to it.
+**Container sandbox.** `compose.yaml` runs the CLI as a non-root user with a read-only root file system, no Linux capabilities, `no-new-privileges`, and limits on processes, memory and CPU. Only `data/` is writable (`BRAINSTORM_DATA` selects another directory), `config/` is mounted read-only, and the API key comes from a secret file. The app container sits on an internal network with no route out; outgoing traffic goes through `egress-proxy`, which allows only `EGRESS_ALLOW` (default `openrouter.ai`) and the RSS hosts in `config/seeds.yaml`, and logs every decision. Inside the container, Node's permission model limits reads to the app and pi's package, and writes to `data/` and a temporary home. pi inherits the same limits. The pi subprocess only receives allow-listed environment variables, so other credentials on the host are not passed to it.
 
 ```bash
 mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
@@ -237,9 +238,18 @@ docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 docker compose run --rm brainstorm-offline        # mock run with no network
 ```
 
+With rootless podman, add `compose.podman.yaml`. Rootless podman maps the container's uid to a different host uid, so without it the container cannot write `data/`. The override maps your own uid into the container (still not root):
+
+```bash
+podman-compose -f compose.yaml -f compose.podman.yaml build brainstorm
+podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
+```
+
+If you ran an earlier version that created a pod, run `podman-compose down` once first.
+
 Cooldowns are saved in `data/model_health.json`, so a model that returned 402 is skipped by later processes too. Updates to `facet_stats.json` are locked, so several `loop` processes can share one history.
 
-The image installs pi from npm and assumes that pi reads `OPENROUTER_API_KEY` and `HTTPS_PROXY`. Build with `--build-arg INSTALL_PI=0` for mock-only use.
+The image installs pi from npm. pi reads `OPENROUTER_API_KEY` and goes out through the proxy (verified with a dummy key: OpenRouter answered 401 through `egress-proxy`). Build with `--build-arg INSTALL_PI=0` and a different tag (for example `harness-storming:ci`) for mock-only use, so it does not replace the image with pi.
 
 ## Stored data
 
@@ -266,6 +276,9 @@ Delete `data/` to start without history. Use `--data <dir>` to keep separate his
 |---|---|
 | `402 … requires more credits` | The model has insufficient credits. The run switches to `routing.fallback_models` automatically. To stop trying the model, change `generator_models` to `:free` models or add credits. |
 | `429 … rate-limited upstream` | A free model is busy. The model cools down and the run switches to the next fallback. If every model is cooling down, the run waits and retries. |
+| `error (environment): cannot write …/data/history.jsonl` | The data directory is not writable for the container's user. With rootless podman, add `-f compose.podman.yaml`. |
+| `error (environment): pi was not found` | The image was built without pi. Rebuild it: `docker compose build brainstorm`. |
+| `authentication failed … check the API key` | The key in `secrets/openrouter_api_key` is wrong. Runs stop without retrying or switching models. |
 | `error (forbidden)` / `error (quota_exceeded)` | The principal lacks the permission or used up its hourly runs. See `config/rbac.yaml`. |
 | `Response was truncated` | The model's output limit was reached. Reduce `ideas_per_model` or run from the pi extension to apply `max_tokens`. |
 | `seed source … unavailable` | RSS could not be fetched. Static seeds are used automatically. |

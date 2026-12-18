@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmbedder } from "./adapters/embedder.ts";
-import { MockLlm, PiCliLlm } from "./adapters/llm.ts";
+import { locatePi, MockLlm, PiCliLlm } from "./adapters/llm.ts";
 import { buildLlmStack, withLimits } from "./adapters/router.ts";
 import { actorFor, authorize, humanPrincipal } from "./agent/authz.ts";
 import { loadConfig } from "./harness/config.ts";
@@ -62,6 +62,7 @@ Common options:
 Exit codes:
   0 success   1 run failed or aborted   2 invalid input or unsupported option   3 not found or run_id conflict
   4 forbidden by config/rbac.yaml or run quota exceeded
+  5 environment: the data directory is not writable, or pi is missing (checked before any model call)
   With --json, failures print {"schema":"brainstorm.error.v1","error":{"code",...}} to stdout.`;
 
 const { values, positionals } = parseArgs({
@@ -119,7 +120,27 @@ const EXIT_CODES: Record<AgentErrorResult["error"]["code"], number> = {
   run_id_conflict: 3,
   forbidden: 4,
   quota_exceeded: 4,
+  environment: 5,
 };
+
+/**
+ * 書き込みを伴うコマンドの事前確認。モデルを呼ぶ前に、保存先に書けることと（実モデルなら）pi があることを確かめる。
+ */
+function preflight(opts: { needsPi: boolean }): void {
+  const path = store.unwritablePath();
+  if (path) {
+    const uid = typeof process.getuid === "function" ? process.getuid() : "?";
+    throw new AgentError("environment", `cannot write ${path} as uid ${uid}. Make the data directory writable for this user. With rootless podman, add compose.podman.yaml: podman-compose -f compose.yaml -f compose.podman.yaml …`, {
+      field: "data",
+      details: { path, uid },
+    });
+  }
+  if (opts.needsPi && !locatePi()) {
+    throw new AgentError("environment", `pi was not found (PI_BIN=${process.env.PI_BIN ?? "pi"}). Install pi, or use --mock. In the container, the image was built without pi (INSTALL_PI=0); rebuild it: docker compose build brainstorm`, {
+      field: "pi",
+    });
+  }
+}
 
 function fail(e: AgentError): number {
   const result = toErrorResult(e);
@@ -180,6 +201,7 @@ function requestParams(): Record<string, unknown> {
 }
 
 async function run(): Promise<number> {
+  preflight({ needsPi: !values.mock });
   const { llm, limiter } = llmStack();
   const deps: RunDeps = {
     config,
@@ -211,6 +233,7 @@ function durationMs(v: string | undefined): number | undefined {
 async function loop(): Promise<number> {
   if (values["run-id"] !== undefined) throw new AgentError("invalid_input", "loop names its runs <loop_id>-<n>; --run-id is not accepted", { field: "run-id" });
   authorize(actor, "loop");
+  preflight({ needsPi: !values.mock });
   const maxCalls = num("max-calls", values["max-calls"]) ?? config.harness.loop.max_calls;
   const { llm, budget, limiter } = llmStack(maxCalls);
   // 1 回目の Ctrl-C は新しい run を始めない。2 回目は実行中の run も中断する。
@@ -269,6 +292,7 @@ function show(): number {
 }
 
 function review(): number {
+  preflight({ needsPi: false });
   const [ideaId, verdict] = positionals.slice(1);
   const r = reviewIdea({ idea_id: ideaId, verdict, ...(values.reason !== undefined ? { reason: values.reason } : {}) }, store, actor);
   return emit(r, (x) => formatReview(x, fmt()));
@@ -299,6 +323,7 @@ function lineReader(): { read: (prompt: string) => Promise<string | null>; close
 
 async function triageCommand(): Promise<number> {
   rejectJson("triage");
+  preflight({ needsPi: false });
   const io = lineReader();
   try {
     const summary = await triage(store, values["run-id"] !== undefined ? { run: values["run-id"] } : {}, terminalDecider(io.read, (t) => process.stdout.write(`${t}\n`), fmt()), actor);
