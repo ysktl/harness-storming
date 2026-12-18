@@ -1,12 +1,13 @@
 /**
  * 実モデルの代わりにスタブを使い、実モデルを呼ぶ経路を通しで確かめる。
+ * - CLI → OllamaLlm → ローカルの偽 ollama: 送る options、事前確認、未 pull のモデル
  * - CLI → PiCliLlm → 子プロセス（tests/fixtures/fake-pi.ts）: 引数・環境変数・自動切替・冷却の保存
  * - pi 拡張 → PiRegistryLlm → ctx.modelRegistry（偽物）: ツールの契約・principal・切替
  * - OpenRouterEmbedder → ローカルの偽 /embeddings: 認証ヘッダと流量制限
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,21 +17,101 @@ import brainstormExtension from "../.pi/extensions/brainstorm/index.ts";
 import { OpenRouterEmbedder } from "../src/adapters/embedder.ts";
 import { MockLlm } from "../src/adapters/llm.ts";
 import { RateLimitedEmbedder, RateLimiter } from "../src/adapters/ratelimit.ts";
-import { loadConfig } from "../src/harness/config.ts";
+import { parse, stringify } from "yaml";
 import { HistoryStore } from "../src/storage/history.ts";
 import { ROOT } from "./helpers.ts";
 
 const FAKE_PI = join(ROOT, "tests/fixtures/fake-pi.ts");
-const [GEN_A, GEN_B] = loadConfig(ROOT).harness.generator_models as [string, string];
+const GEN_A = "openrouter/vendor/model-a:free";
+const GEN_B = "openrouter/vendor/model-b:free";
+
+/** 既定の設定を写し、モデルだけを pi 経由のものに差し替えた設定ルート（CLI の --root、拡張の BRAINSTORM_ROOT）。 */
+const PI_ROOT = (() => {
+  const root = mkdtempSync(join(tmpdir(), "pseudo-pi-root-"));
+  cpSync(join(ROOT, "config"), join(root, "config"), { recursive: true });
+  const file = join(root, "config/harness.yaml");
+  const h = parse(readFileSync(file, "utf8")) as Record<string, unknown> & { routing: Record<string, unknown> };
+  Object.assign(h, { generator_models: [GEN_A, GEN_B], critic_model: GEN_A, scorer_model: GEN_A });
+  h.routing.fallback_models = [GEN_B, GEN_A];
+  writeFileSync(file, stringify(h));
+  return root;
+})();
 
 type Call = { model: string; step: string | null; missing: string[]; env: string[] };
 
-function cli(args: string[], data: string, env: Record<string, string>) {
-  return spawnSync(process.execPath, [join(ROOT, "src/cli.ts"), ...args, "--data", data], {
+function cli(args: string[], data: string, env: Record<string, string>, root = PI_ROOT) {
+  return spawnSync(process.execPath, [join(ROOT, "src/cli.ts"), ...args, "--data", data, "--root", root], {
     encoding: "utf8",
     env: { ...process.env, PI_BIN: FAKE_PI, ...env },
   });
 }
+
+// ---- ollama（OllamaLlm）------------------------------------------------------
+
+/** ollama の /api/tags・/api/chat の偽物。chat には MockLlm の応答を返し、受け取った本文を記録する。 */
+async function fakeOllama(models: string[]) {
+  const mock = new MockLlm();
+  const chats: { model: string; think?: boolean; options: Record<string, number> }[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    if (req.url === "/api/tags") return res.writeHead(200).end(JSON.stringify({ models: models.map((name) => ({ name, model: name })) }));
+    const b = JSON.parse(body) as { model: string; think?: boolean; options: Record<string, number>; messages: { content: string }[] };
+    chats.push({ model: b.model, ...(b.think !== undefined ? { think: b.think } : {}), options: b.options });
+    if (!models.includes(b.model)) return res.writeHead(404).end(JSON.stringify({ error: `model '${b.model}' not found` }));
+    const text = await mock.complete(`ollama/${b.model}`, { system: b.messages[0]!.content, user: b.messages[1]!.content }, { temperature: 1, maxTokens: 1 });
+    res.writeHead(200).end(JSON.stringify({ message: { role: "assistant", content: `<think>\n</think>\n${text}` }, done_reason: "stop" }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, chats, close: () => server.close() };
+}
+
+/** spawnSync は待つ間イベントループを止め、同じプロセスの偽サーバが応答できないので、非同期で子プロセスを待つ。 */
+function cliAsync(args: string[], data: string, env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [join(ROOT, "src/cli.ts"), ...args, "--data", data], { env: { ...process.env, PI_BIN: join(ROOT, "tests/fixtures/does-not-exist"), ...env } });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+test("CLI with ollama: the shipped config runs without pi, sends temperature, num_predict and think, and strips <think>", async () => {
+  const ollama = await fakeOllama(["qwen3:8b"]);
+  try {
+    const res = await cliAsync(["run", "--offline", "--json"], mkdtempSync(join(tmpdir(), "pseudo-ollama-")), { OLLAMA_BASE_URL: ollama.url });
+    assert.equal(res.status, 0, res.stderr);
+    const run = JSON.parse(res.stdout);
+    assert.ok(run.selected.length > 0);
+    assert.ok(run.selected.every((i: { evaluation: { generated_by: string } }) => i.evaluation.generated_by === "ollama/qwen3:8b"));
+    assert.ok(!res.stdout.includes("think>"), "the thinking block is not in any idea");
+    assert.ok(ollama.chats.length > 0 && ollama.chats.every((c) => c.model === "qwen3:8b" && c.think === false));
+    assert.ok(ollama.chats.every((c) => c.options.num_predict === 4000 && c.options.num_ctx === 8192));
+    // 発散は設定の temperature、構造化と採点は 0.2（pi の CLI では渡せなかった値）。
+    assert.deepEqual([...new Set(ollama.chats.map((c) => c.options.temperature))].sort(), [0.2, 0.9]);
+  } finally {
+    ollama.close();
+  }
+});
+
+test("CLI with ollama: a model that is not pulled, or no ollama at all, is reported before any model call", async () => {
+  const ollama = await fakeOllama(["llama3:8b"]);
+  try {
+    const missing = await cliAsync(["run", "--offline", "--json"], mkdtempSync(join(tmpdir(), "pseudo-ollama-missing-")), { OLLAMA_BASE_URL: ollama.url });
+    assert.equal(missing.status, 5, missing.stderr);
+    const err = JSON.parse(missing.stdout).error;
+    assert.equal(err.field, "ollama");
+    assert.match(err.message, /ollama pull qwen3:8b/);
+    assert.equal(ollama.chats.length, 0);
+  } finally {
+    ollama.close();
+  }
+  const down = await cliAsync(["run", "--offline", "--json"], mkdtempSync(join(tmpdir(), "pseudo-ollama-down-")), { OLLAMA_BASE_URL: "http://127.0.0.1:9" });
+  assert.equal(down.status, 5, down.stderr);
+  assert.match(JSON.parse(down.stdout).error.message, /cannot reach ollama/);
+});
 
 function calls(log: string): Call[] {
   return readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Call);
@@ -126,6 +207,7 @@ function fakeRegistry(failing: Record<string, string>) {
 test("pi extension tools: the model-registry path switches models, acts as the agent principal, and returns the contract", async () => {
   const data = mkdtempSync(join(tmpdir(), "pseudo-ext-"));
   process.env.BRAINSTORM_DATA_DIR = data;
+  process.env.BRAINSTORM_ROOT = PI_ROOT;
   try {
     const tools = loadExtension();
     const { registry, used } = fakeRegistry({ [GEN_A]: "503 upstream overloaded" });
@@ -145,6 +227,7 @@ test("pi extension tools: the model-registry path switches models, acts as the a
     assert.equal(store.loadReviews(run.selected[0]!.idea_id)[0]!.actor, "agent");
   } finally {
     delete process.env.BRAINSTORM_DATA_DIR;
+    delete process.env.BRAINSTORM_ROOT;
   }
 });
 

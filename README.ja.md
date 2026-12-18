@@ -14,8 +14,9 @@ temperature を上げてランダムにするのではなく、次の 4 層で�
 ## 必要なもの
 
 - Node.js 24 以上（`.ts` を直接実行します）
-- `pi` CLI と、使うモデルのプロバイダ認証（既定設定は OpenRouter の無料モデル）
-  - 確認: `pi auth check --provider openrouter`
+- [ollama](https://ollama.com) と、生成に使うモデル（既定設定は `qwen3:8b`。VRAM 8GB 程度で動きます）
+  - 用意: `ollama pull qwen3:8b`。確認: `ollama list`
+- クラウドのモデル（`openrouter/...` など）を使う場合だけ、`pi` CLI とそのプロバイダ認証（確認: `pi auth check --provider openrouter`）
 
 ## セットアップ
 
@@ -76,7 +77,7 @@ run 9de84901  2026-12-18 18:29   テーマ: なし
   node src/cli.ts report --run-id 9de84901    # HTML で見る
 ```
 
-スコアは採点モデルによる推定値です。無料モデルでは 1 回の実行に数分かかります。進行状況は標準エラーに表示され、端末では `[3/5 生成] … (1:42)` のように段階の番号と経過時間が出ます。
+スコアは採点モデルによる推定値です。ローカルの qwen3:8b（RTX 4070 Ti 相当）で 1 回の実行は約 1 分、クラウドの無料モデルでは数分かかります。進行状況は標準エラーに表示され、端末では `[3/5 生成] … (1:42)` のように段階の番号と経過時間が出ます。
 
 ### 案の ID
 
@@ -179,7 +180,7 @@ pi の中で次のコマンドが使えます。
 
 このプロジェクトを pi で信頼済みにすると、`.pi/extensions/` から自動で読み込まれます。
 
-pi 拡張から実行すると `temperature` と `max_tokens` が設定どおりに効きます。CLI はモデル既定値になるため、出力上限の小さいモデルは拡張から使ってください。
+`ollama/` のモデルは CLI からも pi 拡張からも ollama を直接呼ぶので、`temperature` と `max_tokens` が設定どおりに効きます。pi 経由のモデルは、CLI ではモデル既定値になります（拡張からなら効きます）。
 
 ## 設定
 
@@ -196,18 +197,19 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 
 | 項目 | 既定 | 意味 |
 |---|---|---|
-| `generator_models` | 無料モデル 2 つ | 生成に使う pi のモデル ID（`provider/model`）。複数指定で異種モデル生成 |
+| `generator_models` | `ollama/qwen3:8b` | 生成に使うモデル ID（`provider/model`）。`ollama/<名前>` はローカルの ollama、それ以外は pi 経由。複数指定で異種モデル生成 |
 | `temperature` | 0.9 | 1.2 を超える値は拒否されます。多様性はシードと軸で稼ぎます |
 | `similarity_threshold` | 0.82 | 過去案との類似度がこれ以上なら捨てる |
 | `min_candidates` | 6 | 残った案がこれ未満なら、既出案を避けるよう追加で発散させる |
 | `selection.top_k` / `wildcards` | 3 / 1 | 残す案の数 |
-| `embedding.provider` | `hash` | `hash`（ローカル、API 不要）または `openrouter`（意味的な類似を検出、クレジットが必要） |
+| `embedding.provider` | `hash` | `hash`（ローカル、API 不要）、`ollama`（意味的な類似を検出。`embedding.model` を pull しておく。例 `ollama pull bge-m3`）、`openrouter`（クレジットが必要） |
+| `ollama.base_url` / `num_ctx` / `think` | `http://127.0.0.1:11434` / `8192` / `false` | ollama の接続先（環境変数 `OLLAMA_BASE_URL` が優先）、文脈長、思考の有無。qwen3 は思考を切ると数倍速い |
 
-| `routing.fallback_models` | 無料モデル 2 つ | モデルが失敗したときや冷却中に、順に試すモデル |
-| `rate_limits.providers` | `openrouter`: 毎分 20 回・同時 4 | provider ごとの外向き呼び出しの上限 |
-| `loop.concurrency` / `max_calls` | `2` / `300` | `loop` の既定値 |
+| `routing.fallback_models` | なし | モデルが失敗したときや冷却中に、順に試すモデル。クラウドへ逃がすなら pi のモデル ID を書く |
+| `rate_limits.providers` | `ollama`: 同時 1、`openrouter`: 毎分 20 回・同時 4 | provider ごとの呼び出しの上限 |
+| `loop.concurrency` / `max_calls` | `1` / `300` | `loop` の既定値 |
 
-モデル ID は `pi --list-models <検索語>` で確認できます。
+ollama のモデル名は `ollama list`、pi のモデル ID は `pi --list-models <検索語>` で確認できます。
 
 ## セキュリティと権限
 
@@ -277,13 +279,15 @@ podman-compose -f compose.yaml -f compose.podman.yaml run --rm brainstorm run
 | `402 … requires more credits` | モデルのクレジット不足。`routing.fallback_models` へ自動で切り替わる。そのモデルを使わないようにするには、`generator_models` を `:free` のモデルに変えるか、クレジットを追加する |
 | `429 … rate-limited upstream` | 無料モデルの混雑。そのモデルを冷却し、次の代替モデルへ切り替わる。すべて冷却中なら待って再試行する |
 | `error (environment): cannot write …/data/history.jsonl` | コンテナのユーザがデータディレクトリに書けない。rootless podman なら `-f compose.podman.yaml` を加える |
-| `error (environment): pi was not found` | pi の入っていないイメージ。`docker compose build brainstorm` で作り直す |
+| `error (environment): cannot reach ollama` | ollama が動いていない。`ollama serve` で起動するか、`OLLAMA_BASE_URL` で接続先を指す |
+| `error (environment): ollama does not have …` | モデルが pull されていない。表示された `ollama pull …` を実行する |
+| `error (environment): pi was not found` | 設定に pi 経由のモデルがあるのに pi が無い（コンテナなら pi の入っていないイメージ。`docker compose build brainstorm` で作り直す） |
 | `authentication failed … check the API key` | `secrets/openrouter_api_key` の鍵が誤っている。再試行もモデルの切替もせずに止まる |
 | `error (forbidden)` / `error (quota_exceeded)` | principal に権限が無いか、1 時間あたりの run 数を使い切った。`config/rbac.yaml` を確認する |
 | `Response was truncated` | モデルの出力上限。次の代替モデルへ切り替わる。起きないようにするには `ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
 | `timed out after 180s` / `still waiting for the model` | 無料モデルは `ideas_per_model` 件を書くのに数分かかることがある。時間切れのモデルは冷却して次の代替モデルへ切り替わり、再試行のたびに表示する。速くするには `ideas_per_model` を減らす。待てるなら `llm_timeout_ms` を上げる |
 | `seed source … unavailable` | RSS 取得に失敗。静的シードで自動的に代替される |
-| `all generator models failed` | すべてのモデルが失敗。ログは `history.jsonl` に残る。`pi auth check` で認証を確認する |
+| `all generator models failed` | すべてのモデルが失敗。ログは `history.jsonl` に残る。ollama なら `ollama ps` で GPU に載っているか、pi 経由なら `pi auth check` で認証を確認する |
 
 ## 開発
 

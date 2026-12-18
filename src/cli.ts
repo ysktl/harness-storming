@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmbedder } from "./adapters/embedder.ts";
 import { locatePi, MockLlm, PiCliLlm } from "./adapters/llm.ts";
+import { configuredModels, isOllamaModel, OllamaLlm, ollamaBaseUrl, ollamaName, ollamaProblem, ProviderSwitchLlm } from "./adapters/ollama.ts";
 import { buildLlmStack, withLimits } from "./adapters/router.ts";
 import { actorFor, authorize, humanPrincipal } from "./agent/authz.ts";
 import { loadConfig } from "./harness/config.ts";
@@ -107,9 +108,10 @@ const config = loadConfig(root);
 if (values.data) config.harness.data_dir = resolve(values.data);
 const store = new HistoryStore(config.harness.data_dir);
 const actor = actorFor(config.rbac, humanPrincipal());
-const embedder = createEmbedder(config.harness.embedding, async () =>
-  execFileSync(process.env.PI_BIN ?? "pi", ["auth", "print-api-key", "--provider", "openrouter"], { encoding: "utf8" }).trim(),
-);
+const embedder = createEmbedder(config.harness.embedding, {
+  openRouterKey: async () => execFileSync(process.env.PI_BIN ?? "pi", ["auth", "print-api-key", "--provider", "openrouter"], { encoding: "utf8" }).trim(),
+  ollamaBaseUrl: ollamaBaseUrl(config.harness.ollama),
+});
 
 const EXIT_CODES: Record<AgentErrorResult["error"]["code"], number> = {
   run_failed: 1,
@@ -123,10 +125,8 @@ const EXIT_CODES: Record<AgentErrorResult["error"]["code"], number> = {
   environment: 5,
 };
 
-/**
- * 書き込みを伴うコマンドの事前確認。モデルを呼ぶ前に、保存先に書けることと（実モデルなら）pi があることを確かめる。
- */
-function preflight(opts: { needsPi: boolean }): void {
+/** 書き込みを伴うコマンドの事前確認: 保存先に書けること。 */
+function checkWritable(): void {
   const path = store.unwritablePath();
   if (path) {
     const uid = typeof process.getuid === "function" ? process.getuid() : "?";
@@ -135,7 +135,22 @@ function preflight(opts: { needsPi: boolean }): void {
       details: { path, uid },
     });
   }
-  if (opts.needsPi && !locatePi()) {
+}
+
+/**
+ * 実モデルを呼ぶ前の確認。ollama/ のモデルは ollama に届いて pull 済みであること、それ以外のモデルがあれば pi があること。
+ * モックなら保存先だけを確かめる。
+ */
+async function preflight(opts: { models: boolean }): Promise<void> {
+  checkWritable();
+  if (!opts.models) return;
+  const models = configuredModels(config.harness);
+  const ollamaModels = models.filter(isOllamaModel);
+  const ollamaNames = [...ollamaModels.map(ollamaName), ...(config.harness.embedding.provider === "ollama" ? [config.harness.embedding.model] : [])];
+  const base = ollamaBaseUrl(config.harness.ollama);
+  const problem = await ollamaProblem(base, ollamaNames);
+  if (problem) throw new AgentError("environment", problem, { field: "ollama", details: { base_url: base } });
+  if (ollamaModels.length < models.length && !locatePi()) {
     throw new AgentError("environment", `pi was not found (PI_BIN=${process.env.PI_BIN ?? "pi"}). Install pi, or use --mock. In the container, the image was built without pi (INSTALL_PI=0); rebuild it: docker compose build brainstorm`, {
       field: "pi",
     });
@@ -181,9 +196,10 @@ function readBrief(path: string): Record<string, unknown> {
   return brief;
 }
 
-/** モデル呼び出しの層: RoutedLlm → RateLimitedLlm → pi（モックなら流量制限なし）。 */
+/** モデル呼び出しの層: RoutedLlm → RateLimitedLlm → ollama か pi（モックなら流量制限なし）。 */
 function llmStack(maxCalls: number | null = null) {
-  const inner = values.mock ? new MockLlm() : new PiCliLlm({ timeoutMs: config.harness.llm_timeout_ms });
+  const timeoutMs = config.harness.llm_timeout_ms;
+  const inner = values.mock ? new MockLlm() : new ProviderSwitchLlm(new OllamaLlm(config.harness.ollama, { timeoutMs }), new PiCliLlm({ timeoutMs }));
   // モックは冷却状態を保存しない（実モデルの記録を汚さない）。
   return buildLlmStack(inner, config.harness, { rateLimit: !values.mock, maxCalls, ...(values.mock ? {} : { persist: store.healthPersistence() }) });
 }
@@ -201,7 +217,7 @@ function requestParams(): Record<string, unknown> {
 }
 
 async function run(): Promise<number> {
-  preflight({ needsPi: !values.mock });
+  await preflight({ models: !values.mock });
   const { llm, limiter } = llmStack();
   const beat = withHeartbeat(progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)), 30_000);
   const deps: RunDeps = {
@@ -234,7 +250,7 @@ function durationMs(v: string | undefined): number | undefined {
 async function loop(): Promise<number> {
   if (values["run-id"] !== undefined) throw new AgentError("invalid_input", "loop names its runs <loop_id>-<n>; --run-id is not accepted", { field: "run-id" });
   authorize(actor, "loop");
-  preflight({ needsPi: !values.mock });
+  await preflight({ models: !values.mock });
   const maxCalls = num("max-calls", values["max-calls"]) ?? config.harness.loop.max_calls;
   const { llm, budget, limiter } = llmStack(maxCalls);
   // 1 回目の Ctrl-C は新しい run を始めない。2 回目は実行中の run も中断する。
@@ -293,7 +309,7 @@ function show(): number {
 }
 
 function review(): number {
-  preflight({ needsPi: false });
+  checkWritable();
   const [ideaId, verdict] = positionals.slice(1);
   const r = reviewIdea({ idea_id: ideaId, verdict, ...(values.reason !== undefined ? { reason: values.reason } : {}) }, store, actor);
   return emit(r, (x) => formatReview(x, fmt()));
@@ -324,7 +340,7 @@ function lineReader(): { read: (prompt: string) => Promise<string | null>; close
 
 async function triageCommand(): Promise<number> {
   rejectJson("triage");
-  preflight({ needsPi: false });
+  checkWritable();
   const io = lineReader();
   try {
     const summary = await triage(store, values["run-id"] !== undefined ? { run: values["run-id"] } : {}, terminalDecider(io.read, (t) => process.stdout.write(`${t}\n`), fmt()), actor);

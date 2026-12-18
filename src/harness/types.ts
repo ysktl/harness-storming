@@ -38,12 +38,17 @@ export type HarnessConfig = {
     /** 候補が top_k 以下（全件が選ばれる）なら採点の呼び出しを省く。 */
     skip_scoring_when_all_selected: boolean;
   };
-  embedding: { provider: "hash" | "openrouter"; model: string; dims: number };
+  embedding: { provider: EmbeddingProvider; model: string; dims: number };
+  /** `ollama/` で始まるモデルの呼び先。think: null ならモデル既定（送らない）。 */
+  ollama: { base_url: string; num_ctx: number; keep_alive: string; think: boolean | null };
   routing: { fallback_models: string[]; cooldown_ms: Record<FailureKind, number> };
   rate_limits: { max_wait_ms: number; providers: Record<string, RateLimitRule> & { default: RateLimitRule } };
   loop: { concurrency: number; max_consecutive_failures: number; max_calls: number };
   data_dir: string;
 };
+
+export type EmbeddingProvider = "hash" | "openrouter" | "ollama";
+export const EMBEDDING_PROVIDERS: readonly EmbeddingProvider[] = ["hash", "openrouter", "ollama"];
 
 /** モデル呼び出しの失敗の種類。種類ごとにそのモデルを冷却する時間が決まる。 */
 export type FailureKind = "rate_limited" | "exhausted" | "unavailable" | "transient";

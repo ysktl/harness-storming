@@ -80,7 +80,8 @@ test("critic diverges again when too few candidates pass", async () => {
 
 test("one failing generator model is recorded and the run continues", async () => {
   const deps = mockDeps();
-  const failing = deps.config.harness.generator_models[0]!;
+  deps.config.harness.generator_models = ["a/model", "b/model"];
+  const failing = "a/model";
   const inner = deps.llm;
   const llm: LlmClient = {
     complete: (model: string, p: ChatPrompt, o) => (model === failing && p.user.includes("step: generate") ? Promise.reject(new Error("boom")) : inner.complete(model, p, o)),

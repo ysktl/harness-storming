@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import {
   type Config,
+  EMBEDDING_PROVIDERS,
+  type EmbeddingProvider,
   FACET_AXES,
   FAILURE_KINDS,
   type FacetsConfig,
@@ -113,7 +115,8 @@ function parseRouting(file: string, v: unknown): HarnessConfig["routing"] {
   const cooldown_ms = { ...DEFAULT_COOLDOWN_MS };
   for (const k of FAILURE_KINDS) if (cd[k] !== undefined) cooldown_ms[k] = num(file, `routing.cooldown_ms.${k}`, cd[k], 0);
   return {
-    fallback_models: o.fallback_models === undefined ? [] : strList(file, "routing.fallback_models", o.fallback_models),
+    // 空でよい（切替先なし）。ローカルの ollama だけで回す既定がこれ。
+    fallback_models: o.fallback_models === undefined || (Array.isArray(o.fallback_models) && o.fallback_models.length === 0) ? [] : strList(file, "routing.fallback_models", o.fallback_models),
     cooldown_ms,
   };
 }
@@ -126,6 +129,16 @@ function parseRateLimits(file: string, v: unknown): HarnessConfig["rate_limits"]
   return {
     max_wait_ms: num(file, "rate_limits.max_wait_ms", o.max_wait_ms ?? 20_000, 0),
     providers: { ...providers, default: providers.default ?? { rpm: 20, concurrency: 2 } },
+  };
+}
+
+function parseOllama(file: string, v: unknown): HarnessConfig["ollama"] {
+  const o = v === undefined ? {} : obj(file, "ollama", v);
+  return {
+    base_url: str(file, "ollama.base_url", o.base_url ?? "http://127.0.0.1:11434"),
+    num_ctx: num(file, "ollama.num_ctx", o.num_ctx ?? 8192, 512),
+    keep_alive: str(file, "ollama.keep_alive", o.keep_alive ?? "10m"),
+    think: o.think === undefined || o.think === null ? null : bool(file, "ollama.think", o.think),
   };
 }
 
@@ -145,7 +158,7 @@ export function parseHarness(raw: unknown, file = "harness.yaml"): HarnessConfig
   const weights = obj(file, "selection.weights", selection.weights);
   const embedding = obj(file, "embedding", o.embedding);
   const provider = embedding.provider;
-  if (provider !== "hash" && provider !== "openrouter") fail(file, "embedding.provider", "expected hash | openrouter");
+  if (!EMBEDDING_PROVIDERS.includes(provider as EmbeddingProvider)) fail(file, "embedding.provider", `expected ${EMBEDDING_PROVIDERS.join(" | ")}`);
   return {
     generator_models: strList(file, "generator_models", o.generator_models),
     critic_model: str(file, "critic_model", o.critic_model),
@@ -178,10 +191,11 @@ export function parseHarness(raw: unknown, file = "harness.yaml"): HarnessConfig
       skip_scoring_when_all_selected: bool(file, "selection.skip_scoring_when_all_selected", selection.skip_scoring_when_all_selected ?? true),
     },
     embedding: {
-      provider,
+      provider: provider as EmbeddingProvider,
       model: str(file, "embedding.model", embedding.model),
       dims: num(file, "embedding.dims", embedding.dims ?? 512, 16, 8192),
     },
+    ollama: parseOllama(file, o.ollama),
     routing: parseRouting(file, o.routing),
     rate_limits: parseRateLimits(file, o.rate_limits),
     loop: parseLoop(file, o.loop),
