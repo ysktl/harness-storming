@@ -1,0 +1,21 @@
+{
+  "name": "pi-brainstorm-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "WTFPL",
+  "description": "Fully automatic brainstorming harness on pi: external seeds, orthogonal facet sampling, repulsion, divergent/convergent split.",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "brainstorm": "node src/cli.ts",
+    "test": "node --test \"tests/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

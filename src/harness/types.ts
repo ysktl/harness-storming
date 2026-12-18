@@ -1,0 +1,117 @@
+export type FacetAxis = "target" | "intervention" | "constraint" | "operator";
+export const FACET_AXES: readonly FacetAxis[] = ["target", "intervention", "constraint", "operator"];
+
+export type WeightedValue = { value: string; weight: number };
+export type FacetsConfig = Record<FacetAxis, WeightedValue[]>;
+
+export type SeedSource =
+  | { id: string; kind: "list"; weight: number; items: string[] }
+  | { id: string; kind: "tuple"; weight: number; dimensions: Record<string, string[]> }
+  | { id: string; kind: "rss"; weight: number; url: string };
+
+export type SeedsConfig = {
+  sample_k: number;
+  min_live_seeds: number;
+  fetch_timeout_ms: number;
+  sources: SeedSource[];
+};
+
+export type HarnessConfig = {
+  generator_models: string[];
+  critic_model: string;
+  scorer_model: string;
+  temperature: number;
+  max_tokens: number;
+  ideas_per_model: number;
+  llm_retries: number;
+  llm_timeout_ms: number;
+  similarity_threshold: number;
+  history_window: number;
+  min_candidates: number;
+  critic_rounds: number;
+  clusters: { threshold: number; min_size: number; top_m: number };
+  static_anti_patterns: string[];
+  selection: {
+    top_k: number;
+    wildcards: number;
+    weights: { novelty: number; feasibility: number; impact: number };
+  };
+  embedding: { provider: "hash" | "openrouter"; model: string; dims: number };
+  data_dir: string;
+};
+
+export type Config = { harness: HarnessConfig; facets: FacetsConfig; seeds: SeedsConfig };
+
+export type Seed = { source: string; kind: SeedSource["kind"]; text: string };
+
+export type FacetDraw = Record<FacetAxis, string> & { anti_patterns: string[] };
+
+/** 構造化済みアイデア。who/cost/how は成立条件の最小スキーマ。 */
+export type Idea = {
+  title: string;
+  summary: string;
+  mechanism: string;
+  who: string;
+  cost: string;
+  how: string;
+  tags: string[];
+};
+
+export type Scores = { novelty: number; feasibility: number; impact: number; total: number };
+
+export type IdeaStatus = "pending" | "accepted" | "rejected";
+export type RejectReason = "similarity" | "viability" | "not_selected";
+
+export type IdeaRecord = {
+  idea_id: string;
+  model: string;
+  idea: Idea;
+  max_similarity: number;
+  scores: Scores | null;
+  is_wildcard: boolean;
+  status: IdeaStatus;
+  reject_reason: RejectReason | null;
+};
+
+export type RunError = { stage: string; model?: string; message: string };
+
+export type RunRecord = {
+  type: "run";
+  run_id: string;
+  ts: string;
+  theme: string | null;
+  seeds: Seed[];
+  facets: FacetDraw;
+  config_digest: string;
+  ideas: IdeaRecord[];
+  errors: RunError[];
+};
+
+export type ReviewRecord = {
+  type: "review";
+  idea_id: string;
+  status: "accepted" | "rejected";
+  ts: string;
+};
+
+export type HistoryEvent = RunRecord | ReviewRecord;
+
+export type VectorEntry = { idea_id: string; embedder: string; vector: number[] };
+
+export type Cluster = { label: string; size: number; idea_ids: string[] };
+export type ClusterCache = { embedder: string; built_at: string; clusters: Cluster[] };
+
+export type FacetStats = Record<string, { trials: number; reward: number }>;
+
+export type ChatPrompt = { system: string; user: string };
+export type LlmOptions = { temperature: number; maxTokens: number; signal?: AbortSignal };
+
+export interface LlmClient {
+  complete(model: string, prompt: ChatPrompt, options: LlmOptions): Promise<string>;
+}
+
+export interface Embedder {
+  /** 比較可能性の単位。異なる id のベクトル同士は比較しない。 */
+  readonly id: string;
+  embed(texts: string[]): Promise<number[][]>;
+}

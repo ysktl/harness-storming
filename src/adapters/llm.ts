@@ -1,0 +1,132 @@
+import { spawn } from "node:child_process";
+import { Rng } from "../harness/rng.ts";
+import type { ChatPrompt, LlmClient, LlmOptions } from "../harness/types.ts";
+
+/**
+ * pi を print モードのサブプロセスとして呼ぶ。プロンプトは stdin で渡す。
+ * pi の CLI は temperature / max_tokens を受け付けないため、それらはモデル既定になる。
+ * 細かく制御したい場合は pi 拡張経由（ctx.modelRegistry.complete）で実行する。
+ */
+export class PiCliLlm implements LlmClient {
+  private readonly bin: string;
+  private readonly timeoutMs: number;
+
+  constructor(opts: { bin?: string; timeoutMs: number }) {
+    this.bin = opts.bin ?? process.env.PI_BIN ?? "pi";
+    this.timeoutMs = opts.timeoutMs;
+  }
+
+  complete(model: string, prompt: ChatPrompt, options: LlmOptions): Promise<string> {
+    const args = [
+      "-p",
+      "--model", model,
+      "--system-prompt", prompt.system,
+      "--no-tools", "--no-session", "--no-extensions", "--no-skills",
+      "--no-context-files", "--no-prompt-templates", "--no-mcp", "--offline",
+    ];
+    return new Promise((resolve, reject) => {
+      const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
+      const child = spawn(this.bin, args, { stdio: ["pipe", "pipe", "pipe"], signal });
+      let out = "";
+      let err = "";
+      child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
+      child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
+      child.on("error", (e) => reject(new Error(`pi ${model}: ${e.message}`)));
+      child.on("close", (code) => {
+        if (code === 0 && out.trim()) resolve(out.trim());
+        else reject(new Error(`pi ${model} exited ${code}: ${(err || out).trim().slice(0, 400)}`));
+      });
+      child.stdin.end(prompt.user);
+    });
+  }
+}
+
+const MOCK_MECHANISMS = [
+  "当番表を回して負担を分散する", "期限付きの預かり札を発行する", "失敗事例を共有台帳に書き溜める",
+  "閑散時間の余剰を予約枠として売る", "合図の色だけで状態を伝える", "近所の拠点で物理的に受け渡す",
+  "第三者が立ち会って小口で精算する", "使わなかった分を翌月へ繰り越せるようにする", "最初の一歩だけを代行する",
+  "あえて手続きを一段増やして衝動を抑える", "既存の巡回ルートに相乗りする", "紙の札と掲示板だけで回す",
+  "季節ごとに役割を入れ替える", "記録を残さず合言葉だけで照合する", "壊れた時の代替手段を先に配っておく",
+];
+const MOCK_COSTS = ["移動時間", "待ち時間", "初期費用", "心理的な気まずさ", "引き継ぎの手間", "探索の手間", "保管場所", "連絡の往復"];
+
+function promptField(user: string, label: string): string {
+  return new RegExp(`${label}[^:：\\n]*[:：][ \\t]*(.*)`).exec(user)?.[1]?.trim() ?? "";
+}
+
+/**
+ * テスト・オフライン用の決定論的 LLM。プロンプトの `<!-- step: … -->` で役割を判定し、
+ * プロンプト内容（シード・軸）から案を組み立てる。同じプロンプトには同じ応答を返す。
+ */
+export class MockLlm implements LlmClient {
+  readonly calls: { model: string; step: string }[] = [];
+
+  async complete(model: string, prompt: ChatPrompt, _options: LlmOptions): Promise<string> {
+    const step = /<!-- step: (\w+) -->/.exec(prompt.user)?.[1] ?? "unknown";
+    this.calls.push({ model, step });
+    const rng = new Rng(`${model}\n${prompt.user}`);
+    switch (step) {
+      case "generate":
+      case "critic":
+        return this.diverge(prompt.user, rng, step === "critic" ? "別型" : "");
+      case "structure":
+        return this.structure(prompt.user);
+      case "evaluate":
+        return this.evaluate(prompt.user, rng);
+      default:
+        throw new Error(`MockLlm: unknown step ${step}`);
+    }
+  }
+
+  private diverge(user: string, rng: Rng, prefix: string): string {
+    const n = Number(/(\d+) 個/.exec(user)?.[1] ?? 5);
+    const target = promptField(user, "対象");
+    const constraint = promptField(user, "制約");
+    const operator = promptField(user, "思考オペレータ");
+    const seeds = [...user.matchAll(/^- \[[^\]]+\] (.+)$/gm)].map((m) => m[1]!);
+    const blocks: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const mech = rng.pick(MOCK_MECHANISMS);
+      const cost = rng.pick(MOCK_COSTS);
+      const seed = seeds.length > 0 ? rng.pick(seeds) : "無題";
+      const title = `${prefix}${seed.slice(0, 10)}×${mech.slice(0, 8)}${i + 1}`;
+      // 7 件に 1 件は成立条件（who）を欠かせ、viability チェックの経路を通す。
+      const who = i % 7 === 6 ? "" : target;
+      blocks.push(
+        [
+          `### ${title}`,
+          `「${seed}」を手がかりに、${operator}の発想で${mech}。${constraint}でも回る。`,
+          `仕組み: ${mech}ことで${cost}が局所で吸収される。番号${rng.int(100000)}。`,
+          `誰の: ${who}`,
+          `どのコスト: ${cost}`,
+          `どう: ${mech}`,
+        ].join("\n"),
+      );
+    }
+    return blocks.join("\n\n");
+  }
+
+  private structure(user: string): string {
+    const blocks = user.split(/^### /m).slice(1);
+    return JSON.stringify(
+      blocks.map((b) => {
+        const lines = b.split("\n");
+        return {
+          title: lines[0]!.trim(),
+          summary: lines[1]?.trim() ?? "",
+          mechanism: (lines[2] ?? "").replace(/^仕組み:\s*/, "").trim(),
+          who: promptField(b, "誰の"),
+          cost: promptField(b, "どのコスト"),
+          how: promptField(b, "どう"),
+          tags: ["モック", lines[0]!.includes("当番") ? "当番制" : "分散"],
+        };
+      }),
+    );
+  }
+
+  private evaluate(user: string, rng: Rng): string {
+    const ids = [...user.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]!);
+    const r = () => Math.round(rng.next() * 100) / 100;
+    return `\`\`\`json\n${JSON.stringify(ids.map((id) => ({ id, novelty: r(), feasibility: r(), impact: r(), note: "mock" })))}\n\`\`\``;
+  }
+}
