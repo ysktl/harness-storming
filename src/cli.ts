@@ -38,6 +38,12 @@ const { values, positionals } = parseArgs({
   },
 });
 
+// `| head` などで出力先が閉じられても正常終了する。
+process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+  if (e.code === "EPIPE") process.exit(0);
+  throw e;
+});
+
 const root = resolve(values.root ?? resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const config = loadConfig(root);
 if (values.data) config.harness.data_dir = resolve(values.data);
