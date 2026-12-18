@@ -34,9 +34,13 @@ export class HistoryStore {
     appendFileSync(this.path("history.jsonl"), `${JSON.stringify(event)}\n`);
   }
 
+  private loadEvents(): HistoryEvent[] {
+    return readJsonl<HistoryEvent>(this.path("history.jsonl"));
+  }
+
   /** review を反映した run 一覧（古い順）。 */
   loadRuns(): RunRecord[] {
-    const events = readJsonl<HistoryEvent>(this.path("history.jsonl"));
+    const events = this.loadEvents();
     const runs = events.filter((e): e is RunRecord => e.type === "run");
     const byIdea = new Map<string, RunRecord["ideas"][number]>();
     for (const r of runs) for (const i of r.ideas) byIdea.set(i.idea_id, i);
@@ -56,15 +60,25 @@ export class HistoryStore {
     return null;
   }
 
+  /** ある案への review イベント（古い順）。 */
+  loadReviews(ideaId: string): ReviewRecord[] {
+    return this.loadEvents().filter((e): e is ReviewRecord => e.type === "review" && e.idea_id === ideaId);
+  }
+
   /**
    * 人手の採否を記録する。accepted へ初めて変わったときだけ、その実行の軸に報酬 +1。
    * 同じ review を繰り返しても報酬は二重加算されない。
    */
-  review(ideaId: string, status: ReviewRecord["status"], now = new Date()): RunRecord["ideas"][number] {
+  review(
+    ideaId: string,
+    status: ReviewRecord["status"],
+    opts: { reason?: string; now?: Date } = {},
+  ): RunRecord["ideas"][number] {
     const found = this.findIdea(ideaId);
     if (!found) throw new Error(`unknown idea_id: ${ideaId}`);
     const wasAccepted = found.idea.status === "accepted";
-    this.appendEvent({ type: "review", idea_id: ideaId, status, ts: now.toISOString() });
+    const reason = opts.reason?.trim();
+    this.appendEvent({ type: "review", idea_id: ideaId, status, ...(reason ? { reason } : {}), ts: (opts.now ?? new Date()).toISOString() });
     if (status === "accepted" && !wasAccepted) {
       this.saveStats(applyReward(this.loadStats(), found.run.facets, 1, 0));
     }

@@ -42,9 +42,13 @@
 │   ├── adapters/
 │   │   ├── llm.ts                   # LlmClient: mock / pi サブプロセス
 │   │   └── embedder.ts              # Embedder: hash / openrouter
+│   ├── agent/
+│   │   ├── contract.ts              # エージェント向け結果契約（brainstorm.*.v1）とエラー型
+│   │   ├── usecases.ts              # 入力検証と brainstorm / search / get / review のユースケース
+│   │   └── tools.ts                 # プロトコル非依存のツール定義（pi・CLI・将来の MCP が共有）
 │   ├── prompts/{generate,structure,critic,evaluate}.md
 │   └── storage/history.ts           # JSONL 永続化・ベクトル索引・バンディット統計
-├── .pi/extensions/brainstorm/index.ts  # pi 拡張: /brainstorm コマンドと brainstorm ツール
+├── .pi/extensions/brainstorm/index.ts  # pi 拡張: /brainstorm コマンドと src/agent/tools.ts のツール群
 ├── data/                            # 実行時生成（history.jsonl, vectors.jsonl, clusters.json, facet_stats.json）
 └── tests/*.test.ts
 ```
@@ -134,10 +138,10 @@
 ### 4.8 pi 統合
 - `.pi/extensions/brainstorm/index.ts`:
   - `/brainstorm [theme] [--run-id X] [--mock] [--offline]` コマンド: パイプラインを実行し結果を通知・メッセージとして表示。
-  - `brainstorm` ツール: LLM エージェントから呼べる。結果の選出アイデアを返す。
-  - `/brainstorm-review <idea_id> accept|reject`。
+  - ツール `brainstorm` / `search_ideas` / `get_idea` / `review_idea`: 定義は `src/agent/tools.ts`。結果は JSON 契約（`docs/ai-adoption-plan.md`）。
+  - `/brainstorm-review <idea_id> accept|reject [理由]`。
 - 拡張は pi の型パッケージに依存しないよう最小の構造型をローカル定義する（ローカルに型パッケージが無くても `tsc` が通る）。
-- CLI: `node src/cli.ts run [--theme T] [--run-id X] [--mock] [--offline] [--replay-seeds]`, `review`, `history`, `clusters`。
+- CLI: `node src/cli.ts run [--theme T] [--constraint C]... [--audience A] [--run-id X] [--mock] [--offline] [--replay-seeds]`, `search`, `show`, `review [--reason]`, `history`, `clusters`。エージェント向けの契約は `docs/ai-adoption-plan.md`。
 
 ## 5. 実装順序（仕様 §5 に対応）
 
