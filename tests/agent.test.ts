@@ -33,12 +33,12 @@ test("brainstorm passes constraints and audience to the generator and returns th
   const deps = mockDeps();
   const prompts: string[] = [];
   const llm: LlmClient = { complete: (m: string, p: ChatPrompt, o) => (prompts.push(p.user), deps.llm.complete(m, p, o)) };
-  const res = await brainstorm({ theme: "地域交通", constraints: ["スマホ不要", "予算10万円以内"], audience: "一人暮らしの高齢者", run_id: "agent-1" }, { ...deps, llm }, ADMIN);
+  const res = await brainstorm({ theme: "local transit", constraints: ["no smartphone needed", "budget under $1,000"], audience: "older people living alone", run_id: "agent-1" }, { ...deps, llm }, ADMIN);
 
   assert.equal(res.schema, "brainstorm.run.v1");
   assert.equal(res.run_id, "agent-1");
   assert.equal(res.reused, false);
-  assert.deepEqual(res.request, { theme: "地域交通", constraints: ["スマホ不要", "予算10万円以内"], audience: "一人暮らしの高齢者" });
+  assert.deepEqual(res.request, { theme: "local transit", constraints: ["no smartphone needed", "budget under $1,000"], audience: "older people living alone" });
   assert.ok(res.selected.length > 0);
   for (const i of res.selected) {
     assert.match(i.idea_id, /^agent-1:\d+$/);
@@ -47,26 +47,26 @@ test("brainstorm passes constraints and audience to the generator and returns th
     assert.ok(i.evaluation.estimated_scores);
   }
   const generate = prompts.find((p) => p.includes("step: generate"))!;
-  assert.ok(generate.includes("  - スマホ不要") && generate.includes("  - 予算10万円以内") && generate.includes("想定利用者: 一人暮らしの高齢者"));
+  assert.ok(generate.includes("  - no smartphone needed") && generate.includes("  - budget under $1,000") && generate.includes("Intended users: older people living alone"));
   const [stored] = deps.store.loadRuns();
-  assert.deepEqual(stored!.constraints, ["スマホ不要", "予算10万円以内"]);
-  assert.equal(stored!.audience, "一人暮らしの高齢者");
+  assert.deepEqual(stored!.constraints, ["no smartphone needed", "budget under $1,000"]);
+  assert.equal(stored!.audience, "older people living alone");
 });
 
 test("an existing run_id returns the stored result without model calls; different inputs conflict", async () => {
   const env = envFor();
-  const first = await call("brainstorm", { theme: "防災", run_id: "idem" }, env);
+  const first = await call("brainstorm", { theme: "disaster preparedness", run_id: "idem" }, env);
   assert.ok(first.ok);
   const callsAfterFirst = env.deps.llm.calls.length;
 
-  const again = await call("brainstorm", { theme: "防災", run_id: "idem" }, env);
+  const again = await call("brainstorm", { theme: "disaster preparedness", run_id: "idem" }, env);
   assert.ok(again.ok);
   assert.equal((again.result as { reused: boolean }).reused, true);
   assert.deepEqual((again.result as { selected: unknown }).selected, (first.result as { selected: unknown }).selected);
   assert.equal(env.deps.llm.calls.length, callsAfterFirst);
   assert.equal(env.store.loadRuns().length, 1);
 
-  assert.equal(errorCode(await call("brainstorm", { theme: "育児", run_id: "idem" }, env)), "run_id_conflict");
+  assert.equal(errorCode(await call("brainstorm", { theme: "childcare", run_id: "idem" }, env)), "run_id_conflict");
 });
 
 test("invalid and unsupported brainstorm inputs fail before any model call", async () => {
@@ -75,7 +75,7 @@ test("invalid and unsupported brainstorm inputs fail before any model call", asy
   assert.equal(errorCode(await call("brainstorm", { idea_count: 5 }, env)), "unsupported_option");
   assert.equal(errorCode(await call("brainstorm", { colour: "red" }, env)), "invalid_input");
   assert.equal(errorCode(await call("brainstorm", { theme: "  " }, env)), "invalid_input");
-  assert.equal(errorCode(await call("brainstorm", { constraints: "スマホ不要" }, env)), "invalid_input");
+  assert.equal(errorCode(await call("brainstorm", { constraints: "no smartphone needed" }, env)), "invalid_input");
   assert.equal(errorCode(await call("brainstorm", { run_id: "has space" }, env)), "invalid_input");
   const bad = await call("brainstorm", { goals: ["x"] }, env);
   assert.ok(!bad.ok && bad.result.schema === "brainstorm.error.v1" && bad.result.error.field === "goals");
@@ -94,8 +94,8 @@ test("a run where every generator fails maps to run_failed with the run id", asy
 
 test("search_ideas filters, pages stably across new runs and has no side effects", async () => {
   const deps = mockDeps();
-  await brainstorm({ run_id: "s-1", theme: "交通" }, deps, ADMIN);
-  await brainstorm({ run_id: "s-2", theme: "防災" }, deps, ADMIN);
+  await brainstorm({ run_id: "s-1", theme: "transport" }, deps, ADMIN);
+  await brainstorm({ run_id: "s-2", theme: "disaster preparedness" }, deps, ADMIN);
   const history = join(deps.config.harness.data_dir, "history.jsonl");
   const before = readFileSync(history, "utf8");
 
@@ -106,7 +106,7 @@ test("search_ideas filters, pages stably across new runs and has no side effects
   const withRejected = searchIdeas({ status: ["pending", "rejected"], limit: 50 }, deps.store);
   assert.ok(withRejected.total > all.total);
 
-  assert.ok(searchIdeas({ theme: "防災" }, deps.store).items.every((i) => i.run_id === "s-2"));
+  assert.ok(searchIdeas({ theme: "disaster preparedness" }, deps.store).items.every((i) => i.run_id === "s-2"));
   const probe = all.items[0]!;
   const byQuery = searchIdeas({ query: probe.title.slice(0, 6) }, deps.store);
   assert.ok(byQuery.items.some((i) => i.idea_id === probe.idea_id));
@@ -128,20 +128,20 @@ test("search_ideas filters, pages stably across new runs and has no side effects
 
 test("get_idea returns provenance and review reasons; review_idea records the reason", async () => {
   const env = envFor();
-  const run = await brainstorm({ run_id: "g-1", theme: "介護", constraints: ["夜間のみ"] }, env.deps, ADMIN);
+  const run = await brainstorm({ run_id: "g-1", theme: "elder care", constraints: ["nights only"] }, env.deps, ADMIN);
   const id = run.selected[0]!.idea_id;
 
-  const reviewed = await call("review_idea", { idea_id: id, verdict: "accept", reason: "小さく試せる" }, env);
+  const reviewed = await call("review_idea", { idea_id: id, verdict: "accept", reason: "easy to pilot small" }, env);
   assert.ok(reviewed.ok);
-  assert.deepEqual(reviewed.result, { schema: "brainstorm.review.v1", idea_id: id, title: run.selected[0]!.content.title, previous_status: "pending", status: "accepted", reason: "小さく試せる" });
+  assert.deepEqual(reviewed.result, { schema: "brainstorm.review.v1", idea_id: id, title: run.selected[0]!.content.title, previous_status: "pending", status: "accepted", reason: "easy to pilot small" });
 
   const detail = getIdea({ idea_id: id }, env.store);
   assert.equal(detail.schema, "brainstorm.idea.v1");
   assert.equal(detail.idea.status, "accepted");
-  assert.equal(detail.provenance.theme, "介護");
-  assert.deepEqual(detail.provenance.constraints, ["夜間のみ"]);
+  assert.equal(detail.provenance.theme, "elder care");
+  assert.deepEqual(detail.provenance.constraints, ["nights only"]);
   assert.ok(detail.provenance.seeds.length > 0 && detail.provenance.facets.operator);
-  assert.deepEqual(detail.reviews.map((r) => [r.status, r.reason]), [["accepted", "小さく試せる"]]);
+  assert.deepEqual(detail.reviews.map((r) => [r.status, r.reason]), [["accepted", "easy to pilot small"]]);
 
   assert.equal(errorCode(await call("get_idea", { idea_id: "nope:0" }, env)), "not_found");
   assert.equal(errorCode(await call("review_idea", { idea_id: id, verdict: "maybe" }, env)), "invalid_input");
@@ -171,18 +171,18 @@ test("CLI --json prints only contract JSON to stdout and uses the documented exi
   const data = config.harness.data_dir;
   const cli = (...args: string[]) => spawnSync(process.execPath, [join(ROOT, "src/cli.ts"), ...args, "--data", data, "--json"], { encoding: "utf8" });
 
-  const run = cli("run", "--mock", "--offline", "--run-id", "cli-1", "--constraint", "電気を使わない", "--audience", "小学生");
+  const run = cli("run", "--mock", "--offline", "--run-id", "cli-1", "--constraint", "no electricity", "--audience", "elementary school students");
   assert.equal(run.status, 0, run.stderr);
   const result = JSON.parse(run.stdout);
   assert.equal(result.schema, "brainstorm.run.v1");
-  assert.deepEqual(result.request.constraints, ["電気を使わない"]);
+  assert.deepEqual(result.request.constraints, ["no electricity"]);
   assert.match(run.stderr, /\[seed\]/, "progress goes to stderr");
 
   const id = result.selected[0].idea_id;
   const found = JSON.parse(cli("search", "--run-id", "cli-1", "--limit", "1").stdout);
   assert.equal(found.items.length, 1);
   assert.equal(JSON.parse(cli("show", id).stdout).idea.idea_id, id);
-  assert.equal(JSON.parse(cli("review", id, "reject", "--reason", "重い").stdout).reason, "重い");
+  assert.equal(JSON.parse(cli("review", id, "reject", "--reason", "too heavy").stdout).reason, "too heavy");
 
   const missing = cli("show", "nope:0");
   assert.equal(missing.status, 3);
@@ -190,10 +190,10 @@ test("CLI --json prints only contract JSON to stdout and uses the documented exi
   const invalid = cli("review", id, "maybe");
   assert.equal(invalid.status, 2);
   assert.equal(JSON.parse(invalid.stdout).error.code, "invalid_input");
-  const conflict = cli("run", "--mock", "--offline", "--run-id", "cli-1", "--theme", "別");
+  const conflict = cli("run", "--mock", "--offline", "--run-id", "cli-1", "--theme", "other");
   assert.equal(conflict.status, 3);
   assert.equal(JSON.parse(conflict.stdout).error.code, "run_id_conflict");
 
   const text = execFileSync(process.execPath, [join(ROOT, "src/cli.ts"), "search", "--data", data, "--status", "rejected"], { encoding: "utf8" });
-  assert.match(text, /件中 \d+ 件/);
+  assert.match(text, /\(\d+ of \d+\)/);
 });

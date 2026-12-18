@@ -85,16 +85,16 @@ export class PiCliLlm implements LlmClient {
 }
 
 const MOCK_MECHANISMS = [
-  "当番表を回して負担を分散する", "期限付きの預かり札を発行する", "失敗事例を共有台帳に書き溜める",
-  "閑散時間の余剰を予約枠として売る", "合図の色だけで状態を伝える", "近所の拠点で物理的に受け渡す",
-  "第三者が立ち会って小口で精算する", "使わなかった分を翌月へ繰り越せるようにする", "最初の一歩だけを代行する",
-  "あえて手続きを一段増やして衝動を抑える", "既存の巡回ルートに相乗りする", "紙の札と掲示板だけで回す",
-  "季節ごとに役割を入れ替える", "記録を残さず合言葉だけで照合する", "壊れた時の代替手段を先に配っておく",
+  "rotate a duty roster to spread the load", "issue time-limited claim tickets", "log failures in a shared ledger",
+  "sell idle off-peak capacity as bookable slots", "signal status with colors alone", "hand things over at a nearby physical hub",
+  "settle small amounts with a third-party witness", "roll unused allowance over to the next month", "do only the first step on their behalf",
+  "add one deliberate step to curb impulses", "piggyback on an existing patrol route", "run it on paper tags and a notice board",
+  "swap roles every season", "match on a passphrase without keeping records", "hand out the fallback before anything breaks",
 ];
-const MOCK_COSTS = ["移動時間", "待ち時間", "初期費用", "心理的な気まずさ", "引き継ぎの手間", "探索の手間", "保管場所", "連絡の往復"];
+const MOCK_COSTS = ["travel time", "waiting time", "upfront cost", "social awkwardness", "handover effort", "search effort", "storage space", "back-and-forth messages"];
 
 function promptField(user: string, label: string): string {
-  return new RegExp(`${label}[^:：\\n]*[:：][ \\t]*(.*)`).exec(user)?.[1]?.trim() ?? "";
+  return new RegExp(`^${label}[^:\\n]*:[ \\t]*(.*)`, "m").exec(user)?.[1]?.trim() ?? "";
 }
 
 /**
@@ -111,39 +111,41 @@ export class MockLlm implements LlmClient {
     switch (step) {
       case "generate":
       case "critic":
-        return this.diverge(prompt.user, rng, step === "critic" ? "別型" : "");
+        return this.diverge(prompt.user, rng, step === "critic" ? "Alt " : "");
       case "structure":
         return this.structure(prompt.user);
       case "evaluate":
         return this.evaluate(prompt.user, rng);
+      case "constraint":
+        return this.constraint(prompt.user);
       default:
         throw new Error(`MockLlm: unknown step ${step}`);
     }
   }
 
   private diverge(user: string, rng: Rng, prefix: string): string {
-    const n = Number(/(\d+) 個/.exec(user)?.[1] ?? 5);
-    const target = promptField(user, "対象");
-    const constraint = promptField(user, "制約");
-    const operator = promptField(user, "思考オペレータ");
+    const n = Number(/(\d+) (?:distinct )?ideas/.exec(user)?.[1] ?? 5);
+    const target = promptField(user, "- Target");
+    const constraint = promptField(user, "- Constraint");
+    const operator = promptField(user, "- Thinking operator");
     const seeds = [...user.matchAll(/^- \[[^\]]+\] (.+)$/gm)].map((m) => m[1]!);
     const blocks: string[] = [];
     for (let i = 0; i < n; i++) {
       const mech = rng.pick(MOCK_MECHANISMS);
       const cost = rng.pick(MOCK_COSTS);
-      const seed = seeds.length > 0 ? rng.pick(seeds) : "無題";
-      const title = `${prefix}${seed.slice(0, 10)}×${mech.slice(0, 8)}${i + 1}`;
+      const seed = seeds.length > 0 ? rng.pick(seeds) : "untitled";
+      const title = `${prefix}${seed.slice(0, 20)} x ${mech.slice(0, 16)} ${i + 1}`;
       // 7 件に 1 件は成立条件（who）を欠かせ、viability チェックの経路を通す。
       const who = i % 7 === 6 ? "" : target;
       blocks.push(
         [
           `### ${title}`,
-          `「${seed}」を手がかりに、${operator}の発想で${mech}。${constraint}でも回る。`,
-          `仕組み: ${mech}ことで${cost}が局所で吸収される。番号${rng.int(100000)}。`,
-          `誰の: ${who}`,
-          `どのコスト: ${cost}`,
-          `どう: ${mech}`,
-          `型: モック、${title.includes("当番") ? "当番制" : "分散"}`,
+          `Taking "${seed}" as a cue and applying ${operator}, ${mech}. It works even under ${constraint}.`,
+          `Mechanism: doing this absorbs the ${cost} locally. Number ${rng.int(100000)}.`,
+          `Who: ${who}`,
+          `Cost: ${cost}`,
+          `How: ${mech}`,
+          `Type: mock, ${title.includes("roster") ? "rota" : "distributed"}`,
         ].join("\n"),
       );
     }
@@ -158,14 +160,23 @@ export class MockLlm implements LlmClient {
         return {
           title: lines[0]!.trim(),
           summary: lines[1]?.trim() ?? "",
-          mechanism: (lines[2] ?? "").replace(/^仕組み:\s*/, "").trim(),
-          who: promptField(b, "誰の"),
-          cost: promptField(b, "どのコスト"),
-          how: promptField(b, "どう"),
-          tags: ["モック", lines[0]!.includes("当番") ? "当番制" : "分散"],
+          mechanism: (lines[2] ?? "").replace(/^Mechanism:\s*/, "").trim(),
+          who: promptField(b, "Who"),
+          cost: promptField(b, "Cost"),
+          how: promptField(b, "How"),
+          tags: ["mock", lines[0]!.includes("roster") ? "rota" : "distributed"],
         };
       }),
     );
+  }
+
+  /** 生成の 5 件目（見出しが " 5" で終わる案）だけが制約を破るとみなす。決定論的に制約チェックの経路を通す。 */
+  private constraint(user: string): string {
+    const rows = [...user.matchAll(/"id":"([^"]+)","title":"([^"]*)"/g)].map((m) => {
+      const breaks = / 5$/.test(m[2]!);
+      return { id: m[1]!, violation: breaks ? "mock: needs what the constraint forbids" : "", fits: !breaks };
+    });
+    return JSON.stringify(rows);
   }
 
   private evaluate(user: string, rng: Rng): string {

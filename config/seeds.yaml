@@ -1,15 +1,15 @@
-# 外部シードソース。kind:
-#   list  — 静的リストから 1 件
-#   tuple — dimensions の直積から 1 組を組み立てる
-#   rss   — RSS/Atom の項目タイトルから 1 件（オンライン時のみ。失敗時は他ソースへ縮退）
+# External seed sources. kind:
+#   list  — one item from a static list
+#   tuple — one combination assembled from the product of dimensions
+#   rss   — one item title from an RSS/Atom feed (online only; falls back to other sources on failure)
 sample_k: 2
-min_live_seeds: 1        # オンライン時、毎回最低この件数を rss から採る（エコーチェンバー防止）
+min_live_seeds: 1        # when online, always take at least this many seeds from rss (guards against an echo chamber)
 fetch_timeout_ms: 8000
 sources:
-  - id: news-nhk
+  - id: news-bbc-world
     kind: rss
     weight: 1.5
-    url: https://www3.nhk.or.jp/rss/news/cat0.xml
+    url: https://feeds.bbci.co.uk/news/world/rss.xml
   - id: arxiv-cy
     kind: rss
     weight: 1
@@ -17,45 +17,45 @@ sources:
   - id: dictionary
     kind: list
     weight: 1
-    items: [灯台, 発酵, 渡り鳥, 入会地, 質屋, 合図, 伝言ゲーム, 堆肥, 定期市, 火の見櫓, 結, 落とし物, 検疫, 気象予報, 歩荷]
+    items: [lighthouse, fermentation, migratory birds, common land, pawnshop, hand signal, telephone game, compost, periodic market, fire lookout tower, barn raising, lost and found, quarantine, weather forecast, mountain porter]
   - id: cross-industry-flow
     kind: list
     weight: 1.2
     items:
-      - 航空管制のハンドオフ手順
-      - 酒蔵の杜氏と蔵人の分業
-      - 救急医療のトリアージタグ
-      - 宅配便のハブ＆スポーク仕分け
-      - 図書館の相互貸借
-      - 漁協の共同出荷とセリ
-      - 競馬のパリミュチュエル方式
-      - 半導体工場のクリーンルーム入退室
-      - 消防団の当番制
-      - 臓器移植のマッチング
+      - air traffic control handoff procedures
+      - the division of labor between a brewmaster and brewery workers
+      - triage tags in emergency medicine
+      - hub-and-spoke sorting at a parcel carrier
+      - interlibrary loan
+      - a fishing cooperative's joint shipping and auction
+      - parimutuel betting at horse races
+      - cleanroom entry and exit at a semiconductor fab
+      - duty rotation in a volunteer fire brigade
+      - organ transplant matching
   - id: statistics
     kind: list
     weight: 1
     items:
-      - 日本の 65 歳以上人口は総人口の約 3 割
-      - 全国の空き家は約 900 万戸
-      - 食品ロスは年間約 500 万トン規模
-      - 単独世帯は全世帯の約 4 割
-      - 地方の路線バスの多くが赤字運行
-      - 公立小中学校の教員の多くが月 45 時間超の時間外勤務
+      - about 10% of the world's population is aged 65 or older
+      - Japan has roughly 9 million vacant homes
+      - roughly a third of the food produced worldwide is lost or wasted
+      - one-person households make up nearly 30% of US households
+      - many rural bus routes run at a loss
+      - about 2 billion people lack safely managed drinking water
   - id: research-abstract
     kind: list
     weight: 0.8
     items:
-      - 群ロボットが局所規則だけで形状を組み上げる研究
-      - 菌糸ネットワークによる樹木間の養分輸送
-      - ナッジによる臓器提供意思表示率の変化
-      - 待ち行列理論による救急外来の混雑予測
-      - 再生材コンクリートの自己治癒
+      - swarm robots that assemble shapes using only local rules
+      - nutrient transfer between trees through fungal networks
+      - how nudges change organ donor registration rates
+      - predicting emergency room congestion with queueing theory
+      - self-healing concrete made from recycled materials
   - id: structured-tuple
     kind: tuple
     weight: 1.2
     dimensions:
-      region: [離島, 豪雪地帯, 大都市の団地, 国境の町, 工業団地]
-      scale: [1 人, 10 人のチーム, "1,000 世帯", 10 万人の市]
-      regulation: [規制なし, 免許制, 届出制, 公的独占]
-      failure_mode: [情報が届かない, 担い手がいない, 信頼が無い, 在庫が偏る, 引き継ぎで抜け落ちる]
+      region: [remote island, heavy-snow region, big-city housing estate, border town, industrial park]
+      scale: [1 person, a team of 10, "1,000 households", "a city of 100,000"]
+      regulation: [unregulated, licensed, notification required, public monopoly]
+      failure_mode: [information does not reach people, nobody to do the work, no trust, inventory piles up in the wrong places, things fall through the cracks at handover]

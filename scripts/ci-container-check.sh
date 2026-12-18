@@ -28,7 +28,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 step "offline mock run with no network"
 $COMPOSE run --rm -T brainstorm-offline > /tmp/offline.txt || fail "offline run"
-grep -q "次の一手" /tmp/offline.txt || fail "offline run printed no result"
+grep -q "Next steps:" /tmp/offline.txt || fail "offline run printed no result"
 
 step "loop under the sandbox principal"
 $COMPOSE run --rm -T --no-deps brainstorm loop --runs 3 --concurrency 2 --mock --offline --json > /tmp/loop.json || fail "loop"

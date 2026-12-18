@@ -63,6 +63,8 @@ export type AgentIdea = {
     max_similarity_to_history: number;
     is_wildcard: boolean;
     reject_reason: RejectReason | null;
+    /** reject_reason が constraint のとき、案のどこが発散軸の制約を破るか。 */
+    constraint_violation: string | null;
   };
 };
 
@@ -77,7 +79,7 @@ export type AgentRunResult = {
   request: { theme: string | null; constraints: string[]; audience: string | null };
   seeds: Seed[];
   facets: Omit<FacetDraw, "anti_patterns">;
-  counts: { generated: number; repelled: number; not_viable: number; scored: number; selected: number };
+  counts: { generated: number; repelled: number; not_viable: number; breaks_constraint: number; scored: number; selected: number };
   selected: AgentIdea[];
   warnings: AgentWarning[];
   next_steps: string[];
@@ -148,6 +150,7 @@ export function toAgentIdea(runId: string, i: IdeaRecord): AgentIdea {
       max_similarity_to_history: i.max_similarity,
       is_wildcard: i.is_wildcard,
       reject_reason: i.reject_reason,
+      constraint_violation: i.constraint_violation ?? null,
     },
   };
 }
@@ -192,15 +195,16 @@ export function toAgentRunResult(record: RunRecord, reused: boolean): AgentRunRe
       generated: record.ideas.length,
       repelled: record.ideas.filter((i) => i.reject_reason === "similarity").length,
       not_viable: record.ideas.filter((i) => i.reject_reason === "viability").length,
+      breaks_constraint: record.ideas.filter((i) => i.reject_reason === "constraint").length,
       scored: record.ideas.filter((i) => i.scores !== null).length,
       selected: selected.length,
     },
     selected: selected.map((i) => toAgentIdea(record.run_id, i)),
     warnings: toWarnings(record.errors),
     next_steps: [
-      "get_idea で案の来歴（シード・発散軸・採点）を確認する",
-      "review_idea で人の採否を記録する（accept は次回以降の軸選択に効く）",
-      "同じ run_id で呼ぶと保存済みの結果を返す。新しい案が必要なら run_id を省略する",
+      "Use get_idea to check an idea's provenance (seeds, divergence axes, scores)",
+      "Use review_idea to record a human verdict (accept influences axis selection in later runs)",
+      "Calling with the same run_id returns the saved result; omit run_id when you need new ideas",
     ],
   };
 }

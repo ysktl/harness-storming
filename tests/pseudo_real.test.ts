@@ -52,7 +52,7 @@ function cli(args: string[], data: string, env: Record<string, string>, root = P
 async function fakeOllama(models: string[]) {
   const mock = new MockLlm();
   const hash = new HashEmbedder(64);
-  const chats: { model: string; think?: boolean; options: Record<string, number> }[] = [];
+  const chats: { model: string; step: string; think?: boolean; options: Record<string, number> }[] = [];
   const embeds: { model: string; inputs: number }[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
@@ -65,7 +65,8 @@ async function fakeOllama(models: string[]) {
       return res.writeHead(200).end(JSON.stringify({ embeddings: await hash.embed(e.input) }));
     }
     const b = JSON.parse(body) as { model: string; think?: boolean; options: Record<string, number>; messages: { content: string }[] };
-    chats.push({ model: b.model, ...(b.think !== undefined ? { think: b.think } : {}), options: b.options });
+    const step = /<!-- step: (\w+) -->/.exec(b.messages[1]!.content)?.[1] ?? "unknown";
+    chats.push({ model: b.model, step, ...(b.think !== undefined ? { think: b.think } : {}), options: b.options });
     if (!models.includes(b.model)) return res.writeHead(404).end(JSON.stringify({ error: `model '${b.model}' not found` }));
     const text = await mock.complete(`ollama/${b.model}`, { system: b.messages[0]!.content, user: b.messages[1]!.content }, { temperature: 1, maxTokens: 1 });
     res.writeHead(200).end(JSON.stringify({ message: { role: "assistant", content: `<think>\n</think>\n${text}` }, done_reason: "stop" }));
@@ -87,15 +88,18 @@ function cliAsync(args: string[], data: string, env: Record<string, string>): Pr
 }
 
 test("CLI with ollama: the shipped config runs without pi, sends temperature, num_predict and think, and strips <think>", async () => {
-  const ollama = await fakeOllama(["qwen3:8b", "bge-m3"]);
+  const ollama = await fakeOllama(["qwen3:14b", "bge-m3"]);
   try {
     const res = await cliAsync(["run", "--offline", "--json"], mkdtempSync(join(tmpdir(), "pseudo-ollama-")), { OLLAMA_BASE_URL: ollama.url });
     assert.equal(res.status, 0, res.stderr);
     const run = JSON.parse(res.stdout);
     assert.ok(run.selected.length > 0);
-    assert.ok(run.selected.every((i: { evaluation: { generated_by: string } }) => i.evaluation.generated_by === "ollama/qwen3:8b"));
+    assert.ok(run.selected.every((i: { evaluation: { generated_by: string } }) => i.evaluation.generated_by === "ollama/qwen3:14b"));
     assert.ok(!res.stdout.includes("think>"), "the thinking block is not in any idea");
-    assert.ok(ollama.chats.length > 0 && ollama.chats.every((c) => c.model === "qwen3:8b" && c.think === false));
+    assert.ok(ollama.chats.length > 0 && ollama.chats.every((c) => c.model === "qwen3:14b"));
+    // 思考は設定どおり切る。制約チェックだけは思考を有効にする（思考なしではほぼ全案に「守る」と答える）。
+    assert.ok(ollama.chats.every((c) => c.think === (c.step === "constraint")));
+    assert.ok(ollama.chats.some((c) => c.step === "constraint"));
     assert.ok(ollama.chats.every((c) => c.options.num_predict === 4000 && c.options.num_ctx === 8192));
     // 発散は設定の temperature、構造化と採点は 0.2（pi の CLI では渡せなかった値）。
     assert.deepEqual([...new Set(ollama.chats.map((c) => c.options.temperature))].sort(), [0.2, 0.9]);
@@ -113,7 +117,7 @@ test("CLI with ollama: a model that is not pulled, or no ollama at all, is repor
     assert.equal(missing.status, 5, missing.stderr);
     const err = JSON.parse(missing.stdout).error;
     assert.equal(err.field, "ollama");
-    assert.match(err.message, /ollama pull qwen3:8b/);
+    assert.match(err.message, /ollama pull qwen3:14b/);
     assert.match(err.message, /bge-m3/, "the embedding model is checked too");
     assert.equal(ollama.chats.length + ollama.embeds.length, 0);
   } finally {
@@ -224,7 +228,7 @@ test("pi extension tools: the model-registry path switches models, acts as the a
     const { registry, used } = fakeRegistry({ [GEN_A]: "503 upstream overloaded" });
     const ctx = { hasUI: false, modelRegistry: registry, ui: {} };
 
-    const out = await tools.get("brainstorm")!.execute("1", { theme: "防災", offline: true }, undefined, undefined, ctx);
+    const out = await tools.get("brainstorm")!.execute("1", { theme: "disaster preparedness", offline: true }, undefined, undefined, ctx);
     assert.ok(!out.isError, JSON.stringify(out.structuredContent));
     const run = out.structuredContent as { schema: string; run_id: string; selected: { idea_id: string; evaluation: { generated_by: string } }[] };
     assert.equal(run.schema, "brainstorm.run.v1");

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { ChatPrompt, FacetDraw, Idea, LlmClient, LlmOptions, Seed } from "../harness/types.ts";
 
-export type PromptName = "generate" | "structure" | "critic" | "evaluate";
+export type PromptName = "generate" | "structure" | "critic" | "evaluate" | "constraint";
 
 const PROMPT_DIR = new URL("../prompts/", import.meta.url);
 
@@ -25,7 +25,7 @@ export function formatSeeds(seeds: readonly Seed[]): string {
 }
 
 export function formatList(items: readonly string[]): string {
-  return items.length > 0 ? items.map((s) => `- ${s}`).join("\n") : "- （なし）";
+  return items.length > 0 ? items.map((s) => `- ${s}`).join("\n") : "- (none)";
 }
 
 /** LLM 出力から JSON 配列部分を取り出してパースする。コードフェンスや前置きを許容する。 */
@@ -52,7 +52,7 @@ export function normalizeIdea(raw: unknown): Idea | null {
   const summary = asString(o.summary);
   if (!title && !summary) return null;
   return {
-    title: title || summary.slice(0, 20),
+    title: title || summary.slice(0, TITLE_FALLBACK_CHARS),
     summary: summary || title,
     mechanism: asString(o.mechanism),
     who: asString(o.who),
@@ -62,25 +62,36 @@ export function normalizeIdea(raw: unknown): Idea | null {
   };
 }
 
-/** 生成プロンプトが求めるラベル行。全角コロンや太字・箇条書きの記号も受け付ける。 */
-const LABELS = { 誰の: "who", どのコスト: "cost", どう: "how", 型: "tags" } as const;
-const LABEL_LINE = /^[-*\s]*\**\s*(誰の|どのコスト|どう|型)\s*\**\s*[:：]\s*\**\s*(.*?)\s*$/;
+/** 見出しも要約も無いときに要約の先頭から切り出すタイトルの長さ。 */
+const TITLE_FALLBACK_CHARS = 60;
+
+/** 生成プロンプトが求めるラベル行。大文字小文字、太字・箇条書きの記号も受け付ける。 */
+const LABELS = { who: "who", cost: "cost", how: "how", type: "tags" } as const;
+const LABEL_NAMES = "Who|Cost|How|Type";
+const LABEL_LINE = new RegExp(`^[-*\\s]*\\**\\s*(${LABEL_NAMES})\\s*\\**\\s*:\\s*\\**\\s*(.*?)\\s*$`, "i");
 const HEADING = /^(?:#{2,4}\s+(.+?)|\*\*(.+?)\*\*)\s*#*\s*$/;
-/** 本文の途中に続けて書かれたラベル（「…減らす。誰の: …。どのコスト: …」）の手前。文の切れ目の後だけを見る。 */
-const INLINE_LABEL = /(?<=[。．！？!?）)」』]\s*)(?=\**(?:誰の|どのコスト|どう|型)\**\s*[:：])/g;
+/**
+ * 本文の途中に続けて書かれたラベル（"…reduces it. Who: …. Cost: …"）の手前。文の切れ目と空白の後だけを見る。
+ * 文中の "how:" を拾わないよう、ここでは大文字始まりのラベルだけを認める。
+ */
+const INLINE_LABEL = new RegExp(`(?<=[.!?)"'\u201d]\\s+)(?=\\**(?:${LABEL_NAMES})\\**\\s*:)`, "g");
 
 function cleanHeading(text: string): string {
-  return text.replace(/\*\*/g, "").replace(/^(?:案\s*)?\d+\s*[.．:：、)]\s*/, "").replace(/^「([^「」]*)」$|^『([^『』]*)』$/, "$1$2").trim();
+  return text
+    .replace(/\*\*/g, "")
+    .replace(/^(?:idea\s*)?\d+\s*[.:)]\s*/i, "")
+    .replace(/^"([^"]*)"$|^\u201c([^\u201c\u201d]*)\u201d$/, "$1$2")
+    .trim();
 }
 
 /** 本文の先頭の 1 文。要約として使う。 */
 function firstSentence(text: string): string {
-  const m = /^.*?[。．！？!?](?=\s|$|[^」』）)])/.exec(text);
+  const m = /^.*?[.!?]["')\]\u201d]*(?=\s|$)/.exec(text);
   return (m ? m[0] : text).trim();
 }
 
 /**
- * 生成プロンプトの形（`### 案名`・本文・`誰の:`/`どのコスト:`/`どう:`/`型:` の行）で書かれた自由記述を、モデルを呼ばずに Idea にする。
+ * 生成プロンプトの形（`### 案名`・本文・`Who:`/`Cost:`/`How:`/`Type:` の行）で書かれた自由記述を、モデルを呼ばずに Idea にする。
  * 思考を有効にした qwen3 はラベルを改行せず本文に続けて書くことがあるので、文の切れ目の後のラベルでも行を分ける。
  * ラベル行が無い・空の値は空文字のまま返す（成立条件チェックで落ちる。推測で埋めない）。
  * 見出しが 1 つも無ければ空配列を返し、呼び出し側がモデルでの構造化に切り替える。
@@ -90,18 +101,18 @@ export function parseLabeledIdeas(freeText: string): Idea[] {
   let cur: { title: string; body: string[]; fields: Partial<Record<(typeof LABELS)[keyof typeof LABELS], string>> } | null = null;
   const flush = () => {
     if (!cur) return;
-    const body = cur.body.join("").trim();
+    const body = cur.body.join(" ").trim();
     const summary = firstSentence(body);
     const rest = body.slice(summary.length).trim();
     if (cur.title || body) {
       ideas.push({
-        title: cur.title || summary.slice(0, 20),
+        title: cur.title || summary.slice(0, TITLE_FALLBACK_CHARS),
         summary: summary || cur.title,
         mechanism: rest || body,
         who: cur.fields.who ?? "",
         cost: cur.fields.cost ?? "",
         how: cur.fields.how ?? "",
-        tags: (cur.fields.tags ?? "").split(/[、,，/]/).map((t) => t.replace(/^[#「]|」$/g, "").trim()).filter(Boolean).slice(0, 6),
+        tags: (cur.fields.tags ?? "").split(/[,;/]/).map((t) => t.replace(/^[#"']+|["']+$/g, "").trim()).filter(Boolean).slice(0, 6),
       });
     }
     cur = null;
@@ -116,7 +127,7 @@ export function parseLabeledIdeas(freeText: string): Idea[] {
     }
     if (!cur || line === "" || /^(?:-{3,}|\*{3,}|```.*)$/.test(line)) continue;
     const label = LABEL_LINE.exec(line);
-    if (label) cur.fields[LABELS[label[1] as keyof typeof LABELS]] = label[2]!.replace(/\*\*/g, "").trim();
+    if (label) cur.fields[LABELS[label[1]!.toLowerCase() as keyof typeof LABELS]] = label[2]!.replace(/\*\*/g, "").trim();
     else cur.body.push(line);
   }
   flush();
@@ -134,14 +145,14 @@ export type DivergeContext = {
 
 /** 依頼者のハード条件。発散軸より優先されることをプロンプト上で明示する。 */
 function formatRequirements(ctx: DivergeContext): string {
-  const lines = [`- 想定利用者: ${ctx.audience ?? "（指定なし）"}`, "- 必須条件:", ...(ctx.constraints.length > 0 ? ctx.constraints.map((c) => `  - ${c}`) : ["  - （なし）"])];
+  const lines = [`- Intended users: ${ctx.audience ?? "(not specified)"}`, "- Required conditions:", ...(ctx.constraints.length > 0 ? ctx.constraints.map((c) => `  - ${c}`) : ["  - (none)"])];
   return lines.join("\n");
 }
 
 function divergeVars(ctx: DivergeContext): Record<string, string> {
   return {
     n: String(ctx.n),
-    theme: ctx.theme ?? "（指定なし。外部シードと発散軸から自由に課題を設定してよい）",
+    theme: ctx.theme ?? "(not specified; you may set the problem freely from the external seeds and divergence axes)",
     seeds: formatSeeds(ctx.seeds),
     target: ctx.facets.target,
     intervention: ctx.facets.intervention,

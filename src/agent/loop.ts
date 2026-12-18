@@ -113,9 +113,9 @@ export async function brainstormLoop(raw: unknown, deps: RunDeps, actor: Actor, 
     model_failures: errors.filter((e) => e.model !== undefined).length,
     warnings: toWarnings(errors).slice(0, 20),
     next_steps: [
-      "triage で選出案（pending）を仕分ける",
-      "report で HTML にまとめて見比べる",
-      "同じ条件でもう一度 loop を回すと、今回の案も反発の対象になる",
+      "Use triage to sort the selected (pending) ideas",
+      "Use report to compare them side by side in HTML",
+      "Running loop again with the same conditions also repels this loop's ideas",
     ],
   };
 }

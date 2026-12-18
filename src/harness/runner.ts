@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { applyReward, sampleFacets } from "../layers/facet_sampler.ts";
 import { criticDiverge, type DivergeContext, generateIdeas } from "../layers/generator.ts";
-import { type Candidate, checkViability, combineScores, rankWithWildcard, type Scored, scoreIdeas } from "../layers/evaluator.ts";
+import { type Candidate, checkConstraint, checkViability, combineScores, rankWithWildcard, type Scored, scoreIdeas } from "../layers/evaluator.ts";
 import { type ClusterInput, embeddingText, gate, type InFlightIndex, LeaderClusters } from "../layers/repulsion.ts";
 import { type FeedFetcher, sampleSeeds } from "../layers/seed_sampler.ts";
 import type { HistoryStore } from "../storage/history.ts";
@@ -55,8 +55,10 @@ type PoolEntry = {
   model: string;
   idea: Idea;
   vector: number[];
-  maxSimilarity: number;
+  /** 履歴（過去の run と並行中の run）との最大類似度。同じ run の先の案は含めない。 */
+  historySimilarity: number;
   reject: RejectReason | null;
+  constraintViolation?: string;
 };
 
 /**
@@ -157,6 +159,22 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
     return { opts, served };
   };
 
+  /**
+   * 発散軸の制約を破る案を落とす（`selection.check_constraint`）。通った案を増やす critic が、落とした後の数を見られるよう、案を足すたびに確かめる。
+   * 確かめられなかったときは記録して落とさずに進める（採点も制約の下での実現性を見る）。
+   */
+  const rejectConstraintBreakers = async (entries: PoolEntry[]) => {
+    const open = entries.flatMap((p, n) => (p.reject === null ? [{ id: String(n), idea: p.idea, vector: p.vector, historySimilarity: p.historySimilarity }] : []));
+    if (!h.selection.check_constraint || open.length === 0) return;
+    try {
+      const violations = await retry(h.scorer_model, () => checkConstraint(llm, h.scorer_model, open, facets.constraint, tracked(h.scorer_model).opts));
+      for (const [id, violation] of violations) Object.assign(entries[Number(id)]!, { reject: "constraint", constraintViolation: violation });
+      state.log(`constraint check: ${violations.size} of ${open.length} ideas break "${facets.constraint}"`);
+    } catch (e) {
+      state.recordError(e, h.scorer_model);
+    }
+  };
+
   // 3. 生成・反発層
   /** 複数モデルの案をまとめて 1 回で埋め込み（API の埋め込みなら呼び出し 1 回）、設定の順にゲートへ通す。 */
   const admit = async (batches: readonly { model: string; ideas: Idea[] }[]) => {
@@ -169,11 +187,14 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
     const index = shared ? [...history, ...shared.vectors()] : history;
     // 1 回の gate に順に通すと、先のモデルで通った案が後のモデルの案を反発する（モデルごとに通すのと同じ結果）。
     const gated = gate(items.map((x, i) => ({ item: x, vector: vectors[i]! })), index, h.similarity_threshold, passedVectors());
+    const added: PoolEntry[] = [];
     for (const g of gated) {
       const reject: RejectReason | null = !g.passed ? "similarity" : checkViability(g.item.idea).ok ? null : "viability";
-      pool.push({ model: g.item.model, idea: g.item.idea, vector: g.vector, maxSimilarity: g.maxSimilarity, reject });
+      added.push({ model: g.item.model, idea: g.item.idea, vector: g.vector, historySimilarity: g.historySimilarity, reject });
       if (g.passed) shared?.add(runId, g.vector);
     }
+    await rejectConstraintBreakers(added);
+    pool.push(...added);
     for (const b of batches) {
       const passed = gated.filter((g) => g.passed && g.item.model === b.model).length;
       state.log(`[${b.model}] ${b.ideas.length} ideas, ${passed} passed similarity gate`);
@@ -214,7 +235,7 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
   // 4. 評価・記録層
   const ids = pool.map((_, n) => `${runId}:${n}`);
   const candidates: Candidate[] = pool.flatMap((p, n) =>
-    p.reject === null ? [{ id: ids[n]!, idea: p.idea, vector: p.vector, maxSimilarity: p.maxSimilarity }] : [],
+    p.reject === null ? [{ id: ids[n]!, idea: p.idea, vector: p.vector, historySimilarity: p.historySimilarity }] : [],
   );
   state.enter("evaluate", `${candidates.length} candidates`);
   let raw = new Map<string, { novelty: number; feasibility: number; impact: number }>();
@@ -228,7 +249,7 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
       state.recordError(e, h.scorer_model);
     }
   }
-  const scored: Scored[] = candidates.map((c) => ({ ...c, scores: combineScores(raw.get(c.id), c.maxSimilarity, h.selection.weights) }));
+  const scored: Scored[] = candidates.map((c) => ({ ...c, scores: combineScores(raw.get(c.id), c.historySimilarity, h.selection.weights) }));
   const selection = rankWithWildcard(scored, h.selection.top_k, h.selection.wildcards);
   // 採点を省いた run は推定スコアを持たない（null）。順位付けは履歴からの距離だけで行う。
   const scoreOf = new Map(scoringPointless ? [] : scored.map((s) => [s.id, s.scores]));
@@ -242,7 +263,8 @@ async function runPipeline(runId: string, opts: RunOptions, deps: RunDeps): Prom
       idea_id: id,
       model: p.model,
       idea: p.idea,
-      max_similarity: Math.round(p.maxSimilarity * 1e4) / 1e4,
+      max_similarity: Math.round(p.historySimilarity * 1e4) / 1e4,
+      ...(p.constraintViolation !== undefined ? { constraint_violation: p.constraintViolation } : {}),
       scores: scoreOf.get(id) ?? null,
       is_wildcard: wildIds.has(id),
       status: selected ? "pending" : "rejected",

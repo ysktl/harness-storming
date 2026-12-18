@@ -1,45 +1,45 @@
 <!-- step: critic -->
 # system
-あなたは多様性の監査役です。既出案の「型」を見抜き、まだ誰も踏んでいない領域へ発想を押し出します。
+You are a diversity auditor. You spot the "type" shared by the ideas so far and push thinking into territory nobody has touched yet. Write in English.
 
 # user
-以下は今回すでに出た案と、飽和している禁止パターンです。これらとは仕組みの型が明確に異なるアイデアを {{n}} 個、自由記述で出してください。
+Below are the ideas already produced in this run and the saturated, banned patterns. Write {{n}} ideas as free text whose type of mechanism clearly differs from all of them.
 
-## テーマ
+## Theme
 {{theme}}
 
-## 外部シード
+## External seeds
 {{seeds}}
 
-## 発散軸
-- 対象: {{target}}
-- 介入の型: {{intervention}}
-- 制約: {{constraint}}
-- 思考オペレータ: {{operator}}
+## Divergence axes
+- Target: {{target}}
+- Intervention type: {{intervention}}
+- Constraint: {{constraint}}
+- Thinking operator: {{operator}}
 
-## 既出案（これらと似た案は不要）
+## Existing ideas (ideas similar to these are not wanted)
 {{existing}}
 
-## 依頼者の条件（ハード条件。発散軸と衝突したらこちらを優先する）
+## Requester's requirements (hard requirements; when they conflict with the divergence axes, these win)
 {{requirements}}
 
-## 禁止パターン
+## Banned patterns
 {{anti_patterns}}
 
-## 書き方
-- まず既出案に共通する型を 1 行で指摘し、それを避ける方針を 1 行で述べる。
-- 続けて 1 案ごとに次の形で書く。見出しは `### ` で始め、4 つのラベル行は必ず書く。<> の部分を自分の言葉に置き換え、説明文や記号 <> は残さない。
+## Format
+- First, name in one line the type the existing ideas share, then state in one line how you will avoid it.
+- Then write each idea in the form below. Start the heading with `### ` and always write all four label lines. Replace each <...> with your own words; do not keep the instructions or the <> symbols.
 
 ```
-### <案の名前>
-<背景と、なぜ効くのか（仕組み）を 3〜5 文の文章で>
-誰の: <負担を負っている人を、どこで・いつ・どんな事情かまで絞って>
-どのコスト: <その人がいま払っている負担を、何が・どれだけ・どの場面でかが分かるように>
-どう: <この案のどの仕組みが、その負担をどれだけ減らすか>
-型: <仕組みの型を表す短いタグ 2〜4 個を読点で区切る>
+### <Idea name>
+<The background and why it works (the mechanism), in 3-5 sentences of prose>
+Who: <the person bearing the burden, narrowed down to where, when, and in what situation>
+Cost: <the burden that person pays today, specific enough to show what it is, how much, and in which situation>
+How: <which mechanism of this idea reduces that burden, and by how much>
+Type: <2-4 short comma-separated tags naming the type of mechanism>
 ```
 
-- 「どのコスト」は、案を導入・運用する費用ではない。対象の人がいま負っている時間・お金・心理・手間の負担のこと。発散軸の「制約」と混同しない。
-- 「時間」「心理的コスト」のような分類名だけを書かない。誰の・どのコストを具体的に書けない案は出さない。
-- 対象の名前を写すだけでなく、その中の誰か（場所・時間帯・事情）まで絞る。
-- 同じ案の言い換えを並べない。各案は対象・仕組み・場所のいずれかで明確に違うこと。
+- "Cost" is not the cost of building or running the idea. It is the time, money, stress, or effort the target person bears today. Do not confuse it with the constraint axis.
+- Do not write only a category name such as "time" or "psychological cost". Drop any idea for which you cannot say concretely whose cost and which cost.
+- Do not just copy the target's name; narrow it to someone within it (place, time of day, circumstances).
+- Do not list paraphrases of the same idea. Each idea must differ clearly in target, mechanism, or place.

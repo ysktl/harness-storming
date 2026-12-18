@@ -38,7 +38,7 @@ const USAGE = `Usage:
 Examples:
   node src/cli.ts run --theme "local transport" --constraint "no smartphone required" --audience "elderly people"
   node src/cli.ts run --run-id my-run-01        # an existing run_id returns the stored result (no model calls)
-  node src/cli.ts search --query "当番" --status pending --status accepted --json
+  node src/cli.ts search --query "roster" --status pending --status accepted --json
   node src/cli.ts show my-run-01:3 --json
   node src/cli.ts review my-run-01:3 accept --reason "cheap to pilot"
   node src/cli.ts run --brief briefs/example.yaml   # theme/constraints/audience from YAML; flags override, --constraint adds
@@ -362,7 +362,7 @@ function report(): number {
   const out = resolve(values.out ?? join(config.harness.data_dir, "reports", `brainstorm-${stamp}.html`));
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, html);
-  process.stdout.write(`${out}\n${runs} run・${ideas} 件を書き出しました。\n`);
+  process.stdout.write(`${out}\nWrote ${runs} runs and ${ideas} ideas.\n`);
   return 0;
 }
 

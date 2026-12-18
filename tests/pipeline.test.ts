@@ -45,6 +45,50 @@ test("re-running a run_id on the same history repels every idea seen before", as
   assert.ok(!second.selected.some((i) => seen.has(i.idea.title)));
 });
 
+test("on an empty history no idea looks more novel for being generated first", async () => {
+  const res = await runBrainstorm({ runId: "order" }, mockDeps());
+  assert.ok(res.record.ideas.length > 1);
+  assert.ok(res.record.ideas.every((i) => i.max_similarity === 0));
+});
+
+test("ideas that break the constraint axis are rejected before scoring and say why", async () => {
+  const deps = mockDeps();
+  const res = await runBrainstorm({ runId: "constraint" }, deps);
+  const broken = res.record.ideas.filter((i) => i.reject_reason === "constraint");
+  assert.ok(broken.length > 0);
+  assert.ok(broken.every((i) => / 5$/.test(i.idea.title) && i.scores === null && i.constraint_violation?.startsWith("mock:")));
+  assert.ok(!res.selected.some((i) => i.reject_reason === "constraint" || / 5$/.test(i.idea.title)));
+  assert.equal(deps.llm.calls.filter((c) => c.step === "constraint").length, 1);
+
+  const off = mockDeps();
+  off.config.harness.selection.check_constraint = false;
+  const unchecked = await runBrainstorm({ runId: "constraint" }, off);
+  assert.equal(off.llm.calls.filter((c) => c.step === "constraint").length, 0);
+  assert.ok(!unchecked.record.ideas.some((i) => i.reject_reason === "constraint"));
+});
+
+test("ideas dropped for the constraint count as missing candidates, so the critic re-diverges", async () => {
+  const deps = mockDeps();
+  deps.config.harness.min_candidates = 15; // 5 件目が落ちれば足りなくなる
+  deps.config.harness.critic_rounds = 1;
+  const res = await runBrainstorm({ runId: "constraint-critic" }, deps);
+  assert.deepEqual(deps.llm.calls.map((c) => c.step), ["generate", "constraint", "critic", "constraint", "evaluate"]);
+  assert.ok(res.record.ideas.some((i) => i.reject_reason === "constraint" && i.idea.title.startsWith("Alt ")));
+});
+
+test("a failed constraint check is recorded and the run goes on without it", async () => {
+  const deps = mockDeps();
+  const llm = deps.llm;
+  const failing: LlmClient = {
+    complete: (model: string, prompt: ChatPrompt, options) =>
+      prompt.user.includes("<!-- step: constraint -->") ? Promise.reject(new Error("boom")) : llm.complete(model, prompt, options),
+  };
+  const res = await runBrainstorm({ runId: "constraint-fail" }, { ...deps, llm: failing });
+  assert.ok(res.selected.length > 0);
+  assert.ok(!res.record.ideas.some((i) => i.reject_reason === "constraint"));
+  assert.ok(res.record.errors.some((e) => /boom/.test(e.message)));
+});
+
 test("an idea injected into history is rejected by the similarity gate", async () => {
   const probe = await runBrainstorm({ runId: "inject" }, mockDeps());
   const target = probe.selected[0]!;

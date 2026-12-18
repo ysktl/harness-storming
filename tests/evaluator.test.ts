@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkViability, combineScores, rankWithWildcard, type Scored } from "../src/layers/evaluator.ts";
+import { checkConstraint, checkViability, combineScores, rankWithWildcard, type Scored } from "../src/layers/evaluator.ts";
 import { extractJsonArray, generateIdeas, normalizeIdea, parseLabeledIdeas } from "../src/layers/generator.ts";
-import type { ChatPrompt, Idea, LlmClient } from "../src/harness/types.ts";
+import type { ChatPrompt, Idea, LlmClient, LlmOptions } from "../src/harness/types.ts";
 
 const idea = (over: Partial<Idea> = {}): Idea => ({
-  title: "t", summary: "s", mechanism: "m", who: "高齢者", cost: "移動時間", how: "巡回に相乗り", tags: [], ...over,
+  title: "t", summary: "s", mechanism: "m", who: "older people", cost: "travel time", how: "ride along on patrol routes", tags: [], ...over,
 });
 
 test("viability requires who, cost and how", () => {
@@ -14,10 +14,27 @@ test("viability requires who, cost and how", () => {
 });
 
 test("viability treats a cost that only names a category as missing", () => {
-  for (const cost of ["時間", "心理的コスト", "時間・心理", "時間的コスト、金銭的負担", "ゼロ"]) {
+  for (const cost of ["time", "Psychological cost", "time / mental", "time cost, financial burden", "time and money", "zero", "None"]) {
     assert.deepEqual(checkViability(idea({ cost })), { ok: false, missing: ["cost"] }, cost);
   }
-  for (const cost of ["深夜のタクシー代 片道 4,000 円", "印刷コスト・時間コスト", "移動時間"]) assert.deepEqual(checkViability(idea({ cost })), { ok: true }, cost);
+  for (const cost of ["late-night taxi fare, $40 each way", "printing cost and time cost", "travel time"]) assert.deepEqual(checkViability(idea({ cost })), { ok: true }, cost);
+});
+
+test("checkConstraint asks with thinking on and rejects only the ideas the model says do not fit", async () => {
+  const seen: { prompt: ChatPrompt; options: LlmOptions }[] = [];
+  const llm: LlmClient = {
+    async complete(_model, prompt, options) {
+      seen.push({ prompt, options });
+      return `Here you go:\n[{"id":"a","violation":"stores each member's hours","fits":false},{"id":"b","violation":"none","fits":true},{"id":"c","violation":"","fits":false},{"id":"zz","violation":"x","fits":false}]`;
+    },
+  };
+  const cand = (id: string) => ({ id, idea: idea({ title: id }), vector: [1], historySimilarity: 0 });
+  const v = await checkConstraint(llm, "m", ["a", "b", "c"].map(cand), "keeps no personal data at all", { temperature: 0.9, maxTokens: 100 });
+  assert.deepEqual([...v], [["a", "stores each member's hours"], ["c", "breaks the constraint"]]);
+  assert.equal(seen[0]!.options.think, true);
+  assert.match(seen[0]!.prompt.user, /<!-- step: constraint -->[\s\S]*keeps no personal data at all/);
+  assert.equal((await checkConstraint(llm, "m", [], "x", { temperature: 0, maxTokens: 1 })).size, 0);
+  assert.equal(seen.length, 1, "no call without candidates");
 });
 
 test("combineScores blends LLM novelty with distance from history", () => {
@@ -28,7 +45,7 @@ test("combineScores blends LLM novelty with distance from history", () => {
 });
 
 const scored = (id: string, total: number, novelty: number, vector: number[]): Scored => ({
-  id, idea: idea({ title: id }), vector, maxSimilarity: 0, scores: { total, novelty, feasibility: 0, impact: 0 },
+  id, idea: idea({ title: id }), vector, historySimilarity: 0, scores: { total, novelty, feasibility: 0, impact: 0 },
 });
 
 test("rankWithWildcard picks top_k by total and a novel, distant wildcard from the rest", () => {
@@ -52,7 +69,7 @@ test("rankWithWildcard copes with fewer candidates than slots", () => {
 });
 
 test("extractJsonArray tolerates fences and chatter; normalizeIdea drops empty items", () => {
-  const arr = extractJsonArray('はい、どうぞ。\n```json\n[{"title":"A","summary":"x","tags":["t",1]}, {"foo":1}]\n```\n以上');
+  const arr = extractJsonArray('Sure, here you go.\n```json\n[{"title":"A","summary":"x","tags":["t",1]}, {"foo":1}]\n```\nThat is all.');
   const ideas = arr.map(normalizeIdea);
   assert.equal(ideas[0]!.title, "A");
   assert.deepEqual(ideas[0]!.tags, ["t"]);
@@ -60,58 +77,60 @@ test("extractJsonArray tolerates fences and chatter; normalizeIdea drops empty i
   assert.throws(() => extractJsonArray("no json here"));
 });
 
-const LABELED = `既出案は「表示を変える」型に偏っている。物理的な仕組みに寄せる。
+const LABELED = `The existing ideas lean toward "change the display". Push toward physical mechanisms.
 
-### 1. 干し場の相互貸し
-梅雨の晴れ間に、乾いた納屋を持つ家が干し場を貸す。空き具合は集落の掲示板に札で示す。
-誰の: 梅雨どきに干し柿を仕込む山間の農家
-どのコスト：カビで捨てる収穫の 2 割
-- **どう**: 晴れ間に乾いた納屋へ移し、カビる前に乾かす
-型: 共同利用、物理インフラ
+### 1. Shared drying sheds
+During breaks in the rainy season, households with a dry barn lend it out as a drying shed. Free space is shown with tags on the village notice board.
+Who: hill farmers curing persimmons during the rainy season
+cost: 20% of the harvest thrown away to mold
+- **How**: move the fruit into a dry barn during a sunny spell and dry it before it molds
+Type: shared use, physical infrastructure
 
 ---
 
-**「札の掲示板」**
-集落の入口に札を掛けるだけの掲示板を置く。
-誰の: 電話を持たない一人暮らしの高齢者
-どのコスト: 時間
-どう:
+**"Tag board"**
+Put a board at the village entrance where people only hang tags.
+Who: older people living alone without a phone
+Cost: time
+How:
 `;
 
 test("parseLabeledIdeas reads the prompt's labelled blocks without a model and leaves missing labels empty", () => {
   const ideas = parseLabeledIdeas(LABELED);
   assert.equal(ideas.length, 2, "the preamble before the first heading is not an idea");
   assert.deepEqual(ideas[0], {
-    title: "干し場の相互貸し",
-    summary: "梅雨の晴れ間に、乾いた納屋を持つ家が干し場を貸す。",
-    mechanism: "空き具合は集落の掲示板に札で示す。",
-    who: "梅雨どきに干し柿を仕込む山間の農家",
-    cost: "カビで捨てる収穫の 2 割",
-    how: "晴れ間に乾いた納屋へ移し、カビる前に乾かす",
-    tags: ["共同利用", "物理インフラ"],
+    title: "Shared drying sheds",
+    summary: "During breaks in the rainy season, households with a dry barn lend it out as a drying shed.",
+    mechanism: "Free space is shown with tags on the village notice board.",
+    who: "hill farmers curing persimmons during the rainy season",
+    cost: "20% of the harvest thrown away to mold",
+    how: "move the fruit into a dry barn during a sunny spell and dry it before it molds",
+    tags: ["shared use", "physical infrastructure"],
   });
-  assert.equal(ideas[1]!.title, "札の掲示板");
-  assert.equal(ideas[1]!.mechanism, "集落の入口に札を掛けるだけの掲示板を置く。", "a one-sentence body is also the mechanism");
+  assert.equal(ideas[1]!.title, "Tag board");
+  assert.equal(ideas[1]!.mechanism, "Put a board at the village entrance where people only hang tags.", "a one-sentence body is also the mechanism");
   assert.equal(ideas[1]!.how, "");
   assert.deepEqual(checkViability(ideas[1]!), { ok: false, missing: ["cost", "how"] });
-  assert.deepEqual(parseLabeledIdeas("見出しのない文章。\n誰の: だれか"), []);
-  assert.equal(parseLabeledIdeas("### 空き家の壁に「夜間パーキング」\n本文。")[0]!.title, "空き家の壁に「夜間パーキング」", "only brackets around the whole title are removed");
+  assert.deepEqual(parseLabeledIdeas("Text without a heading.\nWho: someone"), []);
+  assert.equal(parseLabeledIdeas('### "Night parking" on vacant walls\nBody.')[0]!.title, '"Night parking" on vacant walls', "only quotes around the whole title are removed");
 });
 
 test("parseLabeledIdeas reads labels written inline after the body", () => {
   const [inline] = parseLabeledIdeas(
-    "### 夜勤バスの札\n終点で札を受け取る。札が次の便の席になる。誰の: 夜勤明けに終バスを逃す工場の作業員。どのコスト：始発まで駅で待つ 2 時間。 どう: 札の席で座って帰れる。型: 物理トークン、予約",
+    "### Night-shift bus tokens\nRiders take a token at the last stop. The token becomes a seat on the next bus. Who: factory workers who miss the last bus after a night shift. Cost: 2 hours waiting at the station for the first train.  How: they ride home seated with the token. Type: physical token, reservation",
   );
   assert.deepEqual(inline, {
-    title: "夜勤バスの札",
-    summary: "終点で札を受け取る。",
-    mechanism: "札が次の便の席になる。",
-    who: "夜勤明けに終バスを逃す工場の作業員。",
-    cost: "始発まで駅で待つ 2 時間。",
-    how: "札の席で座って帰れる。",
-    tags: ["物理トークン", "予約"],
+    title: "Night-shift bus tokens",
+    summary: "Riders take a token at the last stop.",
+    mechanism: "The token becomes a seat on the next bus.",
+    who: "factory workers who miss the last bus after a night shift.",
+    cost: "2 hours waiting at the station for the first train.",
+    how: "they ride home seated with the token.",
+    tags: ["physical token", "reservation"],
   });
-  assert.equal(parseLabeledIdeas("### 案\nどうしても乗り遅れる人の話。誰の:だれか")[0]!.mechanism, "どうしても乗り遅れる人の話。", "a word starting with a label name is body text");
+  const [plain] = parseLabeledIdeas("### Idea\nHowever late they are, ask who: nobody knows.");
+  assert.equal(plain!.mechanism, "However late they are, ask who: nobody knows.", "a word starting with a label name, or a label mid-sentence, is body text");
+  assert.equal(plain!.who, "");
 });
 
 test("generateIdeas structures labelled output in code and asks the model only for free text it cannot read", async () => {
@@ -128,6 +147,6 @@ test("generateIdeas structures labelled output in code and asks the model only f
   assert.equal((await generateIdeas(llm(LABELED), "m", ctx, opts)).ideas.length, 2);
   assert.deepEqual(steps, ["generate"]);
   steps.length = 0;
-  assert.equal((await generateIdeas(llm("1. 形を無視した案。誰の・どのコストも書いていない。"), "m", ctx, opts)).ideas[0]!.title, "A");
+  assert.equal((await generateIdeas(llm("1. An idea that ignores the format. It never says whose cost or which cost."), "m", ctx, opts)).ideas[0]!.title, "A");
   assert.deepEqual(steps, ["generate", "structure"]);
 });

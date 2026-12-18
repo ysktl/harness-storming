@@ -14,8 +14,8 @@ temperature を上げてランダムにするのではなく、次の 4 層で�
 ## 必要なもの
 
 - Node.js 24 以上（`.ts` を直接実行します）
-- [ollama](https://ollama.com) と、生成に使うモデルと埋め込みモデル（既定設定は `qwen3:8b` と `bge-m3`。VRAM 8GB 程度で動きます）
-  - 用意: `ollama pull qwen3:8b && ollama pull bge-m3`。確認: `ollama list`
+- [ollama](https://ollama.com) と、生成に使うモデルと埋め込みモデル（既定設定は `qwen3:14b` と `bge-m3`。VRAM 12GB に収まります。VRAM 8GB ならモデルを `ollama/qwen3:8b` にしてください）
+  - 用意: `ollama pull qwen3:14b && ollama pull bge-m3`。確認: `ollama list`
 - クラウドのモデル（`openrouter/...` など）を使う場合だけ、`pi` CLI とそのプロバイダ認証（確認: `pi auth check --provider openrouter`）
 
 ## セットアップ
@@ -57,27 +57,27 @@ node src/cli.ts run --brief briefs/example.yaml
 出力例:
 
 ```text
-run 9de84901  2026-12-18 18:29   テーマ: なし
-  シード    [rss:news-nhk] 台風13号 影響は長時間続く … | [statistics] …
-  発散軸    対象 … / 介入 … / 制約 … / 思考 …
-  生成 15 件 → 類似で棄却 0 / 成立条件不足 2 / 選出 4
+run en-1  2026-12-19 01:37   theme: public transit in rural areas
+  seeds         [rss:news-bbc-world] … | [structured-tuple] region=remote island / scale=a team of 10 / …
+  axes          target … / intervention … / constraint zero cost to build and run / operator …
+  generated 15 → rejected as similar 0 / missing who/cost/how 0 / breaks constraint 0 / selected 4
 
- 1. 子育てタスク共有カレンダー  9de84901:7  pending
+ 1. Shared Bus Rides via Community Loan  en-1:0  pending
+    A community-based loan system allows neighbors to borrow a bus for shared trips to the nearest town.
+    Who   A farmer in a remote village who needs to travel once a month to sell produce …
+    Cost  The farmer pays in time and effort, by spending an hour every few months helping another neighbor …
+    How   The system reduces the cost of transportation by distributing the burden among the community …
+    est. 0.70 (novelty 0.70, feasibility 0.80, impact 0.60)  similarity to past 0.00
+
+ W. [wildcard] Modular Transit Hubs Built from Recycled Materials  en-1:12  pending
     …
-    誰の　 子育て中の事業主と非子育て層
-    コスト 時間
-    どう　 …
-    推定 0.69（新規性 0.59・実現性 0.70・インパクト 0.80）  過去案との類似 0.22
 
- W. [ワイルドカード] 互い天候緩衡貯蓄サークル  9de84901:2  pending
-    …
-
-次の一手:
-  node src/cli.ts triage --run-id 9de84901    # 選出案を仕分ける
-  node src/cli.ts report --run-id 9de84901    # HTML で見る
+Next steps:
+  node src/cli.ts triage --run-id en-1    # triage the selected ideas
+  node src/cli.ts report --run-id en-1    # view as HTML
 ```
 
-スコアは採点モデルによる推定値です。ローカルの qwen3:8b（RTX 4070 Ti 相当）で 1 回の実行は約 1 分、クラウドの無料モデルでは数分かかります。進行状況は標準エラーに表示され、端末では `[3/5 生成] … (1:42)` のように段階の番号と経過時間が出ます。
+ハーネスは英語で動きます（プロンプト・発散軸・シード・出力はすべて英語）。スコアは採点モデルによる推定値です。ローカルの qwen3:14b（RTX 4070 Ti 相当）で 1 回の実行は約 1 分半（うち約 30 秒が制約チェック）、クラウドの無料モデルでは数分かかります。進行状況は標準エラーに表示され、端末では `[3/5 generate] … (1:42)` のように段階の番号と経過時間が出ます。
 
 ### 案の ID
 
@@ -197,11 +197,12 @@ pi の中で次のコマンドが使えます。
 
 | 項目 | 既定 | 意味 |
 |---|---|---|
-| `generator_models` | `ollama/qwen3:8b` | 生成に使うモデル ID（`provider/model`）。`ollama/<名前>` はローカルの ollama、それ以外は pi 経由。複数指定で異種モデル生成 |
+| `generator_models` | `ollama/qwen3:14b` | 生成に使うモデル ID（`provider/model`）。`ollama/<名前>` はローカルの ollama、それ以外は pi 経由。複数指定で異種モデル生成 |
 | `temperature` | 0.9 | 1.2 を超える値は拒否されます。多様性はシードと軸で稼ぎます |
 | `similarity_threshold` | 0.82 | 過去案との類似度がこれ以上なら捨てる。値は `bge-m3` 向け。埋め込み器を変えたら合わせ直す |
 | `min_candidates` | 6 | 残った案がこれ未満なら、既出案を避けるよう追加で発散させる |
 | `selection.top_k` / `wildcards` | 3 / 1 | 残す案の数 |
+| `selection.check_constraint` | `true` | 採点の前にモデルを 1 回（ollama では思考を有効にして）呼び、発散軸の制約を破る案を理由付きで落とす。時間を節約するなら `false` |
 | `embedding.provider` | `ollama` | `ollama`（`embedding.model` の `bge-m3` で言い換えを検出。pull しておく）、`hash`（モデル不要。言い換えどうしでも 0.6 未満になり、類似ゲートはほぼ効かない。`--mock` は常にこれを使う）、`openrouter`（クレジットが必要） |
 | `ollama.base_url` / `num_ctx` / `think` | `http://127.0.0.1:11434` / `8192` / `false` | ollama の接続先（環境変数 `OLLAMA_BASE_URL` が優先）、文脈長、思考の有無。qwen3 は思考を切ると数倍速い |
 
