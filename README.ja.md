@@ -228,7 +228,7 @@ pi 拡張から実行すると `temperature` と `max_tokens` が設定どおり
 
 モデルが呼ぶ pi のツールは、常に principal `agent`（既定では役割 `operator`、1 時間に 10 run まで）として動きます。CLI と pi のスラッシュコマンドは `$BRAINSTORM_PRINCIPAL`、なければ OS のユーザ名として動きます。一覧に無い名前は `default` の役割になり、ローカル利用向けに `admin` にしてあります。run と採否には principal が `actor` として記録されます。principal は起動した側が名乗るもので、認証はしません。共有のマシンでは `default` を `viewer` にし、起動設定で `BRAINSTORM_PRINCIPAL` を固定してください。
 
-**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。コンテナの中では Node の権限モデルで、読めるのをアプリのディレクトリに、書けるのを `data/` に絞ります。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
+**コンテナのサンドボックス。** `compose.yaml` は、非 root のユーザ、読み取り専用のルート FS、Linux capability なし、`no-new-privileges`、プロセス数・メモリ・CPU の上限で CLI を動かします。書けるのは `data/` だけで（`BRAINSTORM_DATA` で別のディレクトリにできます）、`config/` は読み取り専用でマウントし、API キーは secret ファイルから渡します。アプリのコンテナは外に出られない内部ネットワークにだけいて、外向き通信は `egress-proxy` を通ります。通すのは `EGRESS_ALLOW`（既定は `openrouter.ai`）と `config/seeds.yaml` の RSS のホストだけで、判断はすべてログに残ります。コンテナの中では Node の権限モデルで、読めるのをアプリのディレクトリに、書けるのを `data/` に絞ります。pi の子プロセスには許可リストの環境変数だけを渡すので、ホストにある他の認証情報は渡りません。
 
 ```bash
 mkdir -p secrets && printf %s "$OPENROUTER_API_KEY" > secrets/openrouter_api_key
@@ -237,7 +237,9 @@ docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 docker compose run --rm brainstorm-offline        # ネットワーク無しでモック実行
 ```
 
-イメージは npm から pi を入れ、pi が `OPENROUTER_API_KEY` を読むことを前提にしています。モックだけで使うなら `--build-arg INSTALL_PI=0` でビルドします。
+冷却状態は `data/model_health.json` に保存されるので、402 を返したモデルは後のプロセスでも避けます。`facet_stats.json` の更新はロックするので、複数の `loop` プロセスで同じ履歴を使えます。
+
+イメージは npm から pi を入れ、pi が `OPENROUTER_API_KEY` と `HTTPS_PROXY` を読むことを前提にしています。モックだけで使うなら `--build-arg INSTALL_PI=0` でビルドします。
 
 ## 保存されるデータ
 
@@ -272,7 +274,8 @@ docker compose run --rm brainstorm-offline        # ネットワーク無しで�
 ## 開発
 
 ```bash
-npm test            # 単体・パイプラインテスト（モック、ネットワーク不要）
+npm test            # 単体・パイプライン・擬似実機テスト（モック LLM・偽 pi・偽 OpenRouter。ネットワーク不要）
+scripts/ci-container-check.sh   # docker compose でサンドボックスと egress を確かめる（COMPOSE=podman-compose でも可）
 npm run typecheck   # 型検査
 ```
 

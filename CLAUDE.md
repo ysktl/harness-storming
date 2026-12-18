@@ -9,7 +9,8 @@ pi を基盤に、外部シード → 発散軸の直交サンプリング → �
 
 ```bash
 npm install
-npm test                                    # node --test（モック LLM・ハッシュ埋め込み、ネットワーク不要）
+npm test                                    # node --test（モック LLM・偽 pi・偽 OpenRouter・ハッシュ埋め込み、ネットワーク不要）
+scripts/ci-container-check.sh               # compose のサンドボックスと egress（使い捨て data を使う）
 npm run typecheck                           # tsc --noEmit
 node src/cli.ts run --mock --offline        # オフライン通し実行
 node src/cli.ts run [--theme T] [--run-id ID]   # pi -p 経由で実モデル
@@ -29,7 +30,8 @@ pi -e .pi/extensions/brainstorm/index.ts    # pi 内で /brainstorm, /brainstorm
 - 人間向けの表示と対話は `src/ui/`（`format.ts` 整形、`triage.ts` 仕分け、`report.ts` HTML、`progress.ts` 進捗）。入力は `src/agent/contract.ts` の結果契約で、処理はユースケース層を呼ぶ。`--json` の出力には使わない。設計は `docs/human-interface-plan.md`。
 - モデル呼び出しは `RoutedLlm`（自動切替）→ `RateLimitedLlm`（provider ごとの rpm・同時数と呼び出し予算）→ 実体の順に重ねる（`src/adapters/router.ts` の `buildLlmStack`）。コアに切替や流量制限を入れない。設計は `docs/security-throughput-plan.md`。
 - 権限は `config/rbac.yaml` と `src/agent/authz.ts`。書き込み（run・loop・review）はユースケース層で `authorize` し、読み取りは各入口で確かめる。pi のツールは principal `agent` で動く。新しい入口やツールを足したら権限の確認も足す。
-- `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`childEnv`）。
+- `PiCliLlm` は子プロセスに許可リストの環境変数だけを渡す（`childEnv`）。偽 pi（`tests/fixtures/fake-pi.ts`）の制御用変数は許可リストを通るよう `PI_` で始める。
+- `facet_stats.json` と `model_health.json` の読み書きは `withFileLock` の中で行う（`updateStats` / `mergeModelHealth`）。`loadStats` → `saveStats` を直接つながない。
 - 設定（`config/*.yaml`）と LLM 出力の検証は境界（`config.ts`, `generator.ts` の `extractJsonArray`/`normalizeIdea`）でだけ行う。
 - プロンプトは `src/prompts/*.md`。先頭の `<!-- step: … -->` マーカーは `MockLlm` が役割判定に使うので消さない。
 - `data/` は実行時生成物（gitignore）。`history.jsonl` は追記専用で、`review` イベントを読み込み時に畳み込む。

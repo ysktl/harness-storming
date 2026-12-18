@@ -2,7 +2,7 @@
 
 ## 実装状況（2026-12-18）
 
-S1〜S6 をすべて実装した。
+S1〜S7 をすべて実装した。S7 は当初「今後」に置いた 4 項目と、実モデルの代わりに使う検証の仕組みである。
 
 | 項目 | 実装 |
 |---|---|
@@ -12,8 +12,9 @@ S1〜S6 をすべて実装した。
 | S4 サンドボックス | `Dockerfile`・`compose.yaml`。非 root・読み取り専用ルート FS・全 capability 削除・Node の権限モデル。pi 子プロセスへ渡す環境変数を許可リストに絞る（`PiCliLlm`） |
 | S5 ループ量産 | `src/harness/loop.ts` の `runLoop` と CLI の `loop`。run を並行に回し、run 間でも反発をかける。1 run 内の生成モデルも並列に呼ぶ |
 | S6 契約 | エラーコード `forbidden`・`quota_exceeded` を追加。新しい結果 `brainstorm.loop.v1` |
+| S7 残りの項目と擬似実機検証 | egress プロキシ（`src/sandbox/egress_proxy.ts`）、冷却状態の保存（`data/model_health.json`）、プロセス間ロック（`src/storage/lock.ts`）、埋め込みの流量制限（`RateLimitedEmbedder`）。偽 pi・偽 OpenRouter・CI（`.github/workflows/ci.yml`） |
 
-コンテナは `podman build --build-arg INSTALL_PI=0` で組み立て、compose と同じ制限（非 root・読み取り専用・capability なし・ネットワークなし）で `loop --mock --offline` が通ること、`data/` の外への書き込みが拒否されること、principal `agent` の `loop` が終了コード 4 になることを確かめた。pi を入れたイメージで実モデルを呼ぶ確認はしていない（pi が `OPENROUTER_API_KEY` を読む前提）。外向き通信を OpenRouter だけに絞る egress プロキシは未実装（「今後」を参照）。
+コンテナは `podman build --build-arg INSTALL_PI=0` で組み立て、compose と同じ制限（非 root・読み取り専用・capability なし・ネットワークなし）で `loop --mock --offline` が通ること、`data/` の外への書き込みが拒否されること、principal `agent` の `loop` が終了コード 4 になることを確かめた。S7 のあと、`scripts/ci-container-check.sh` を podman-compose で通した。egress プロキシ経由で OpenRouter に届き、許可リストに無いホストと、プロキシを通らない直接の通信は届かなかった。実モデルを呼ぶ確認は、方針どおり S7 の擬似検証で代えている。pi が `OPENROUTER_API_KEY` を読むことは、まだ前提のままである。
 
 ## 目的
 
@@ -205,9 +206,42 @@ loop:
 | `loop` | 指定数の run を並行に回す。run 間で同じ案が選ばれない。予算・連続失敗・時間・Ctrl-C 相当の合図で止まる |
 | CLI | `BRAINSTORM_PRINCIPAL=agent` の `loop` が終了コード 4 になり、`run` は通る。`loop` の人間向け出力と `--json` |
 
-## 今後
+## S7. 残りの項目と擬似実機検証
 
-- **egress の制限:** コンテナからの外向き通信を OpenRouter のドメインだけに絞る。許可リスト付きの転送プロキシを別コンテナで立て、アプリのコンテナは内部ネットワークだけに置く。pi は `HTTPS_PROXY` を通す（環境変数の許可リストには入れてある）。
-- **冷却状態の永続化:** 今はプロセス内だけ。単発の CLI 実行が続く使い方では、`data/model_health.json` に残すと 402 のモデルを毎回試さずに済む。
-- **複数プロセスの同時書き込み:** `facet_stats.json` と `clusters.json` は 1 プロセス内では安全だが、`loop` を 2 本同時に走らせると上書きが競合しうる。ロックファイルか、統計も追記ログにして読み込み時に畳み込む形にする。
-- **埋め込み API の流量制限:** `embedding.provider: openrouter` のときの埋め込み呼び出しは、まだ `RateLimitedLlm` の外にある。
+### egress の許可リスト
+
+`src/sandbox/egress_proxy.ts` は依存のない転送プロキシで、`CONNECT`（HTTPS）と平文 HTTP の絶対 URI を扱う。
+
+- 許可するのは `EGRESS_ALLOW`（既定は `openrouter.ai`）と、`config/seeds.yaml` の rss ソースのホストだけ。ポートを書かなければ HTTPS は 443、HTTP は 80 だけを許す。IP アドレスの直指定は常に拒否する。
+- 判断は 1 行ずつ JSON で標準エラーに書く（監査ログ）。
+- `compose.yaml` では、アプリを外に出られない `sandbox` ネットワーク（`internal: true`）にだけ置き、プロキシだけを `sandbox` と `egress` の両方につなぐ。アプリには `HTTPS_PROXY` と `NODE_USE_ENV_PROXY=1` を渡す。Node の `fetch`（RSS と埋め込み）と、pi の子プロセスの両方がプロキシを通る。
+
+### 冷却状態の保存
+
+`RoutedLlm` は呼び出しのたびに `data/model_health.json` を読んで、他のプロセスが記録した冷却を取り込む。冷却を足すときは、ロックの中で読んで合わせ、遅い方の時刻を残して書く。明けた記録は読むときに捨てる。モックの実行は保存しない。
+
+### プロセス間ロック
+
+`withFileLock(path, fn)` は `<path>.lock` を排他作成（`O_EXCL`）して同期関数を実行する。持ち主が落ちて残ったロックは 30 秒で奪い、5 秒取れなければ失敗する。`facet_stats.json` の更新（`updateStats`）と `model_health.json` の更新に使う。`clusters.json` は丸ごと置き換えるだけで、書き込みは一時ファイルからの rename で原子的なので、ロックは要らない。`history.jsonl` と `vectors.jsonl` は 1 行ずつ追記するだけである。
+
+### 埋め込みの流量制限
+
+`withLimits(embedder, limiter)` が、OpenRouter の埋め込みをモデル呼び出しと同じ `openrouter` の枠に入れる。埋め込みには代わりのモデルが無いので、`max_wait_ms` を超えても失敗させずに待つ。
+
+### 実モデルの代わりに使う検証
+
+実モデルは課金や混雑で結果が揺れ、CI から呼べない。そこで、実モデルを呼ぶ経路の外側（子プロセス、pi の modelRegistry、HTTP）だけを偽物に差し替え、ハーネスのコードはそのまま通す。
+
+| 経路 | 偽物 | 確かめること |
+|---|---|---|
+| CLI → `PiCliLlm` → pi の子プロセス | `tests/fixtures/fake-pi.ts`（`PI_BIN` で差し替え） | pi を隔離するフラグがすべて付く。許可リスト外の環境変数（例 `GITHUB_TOKEN`）が渡らない。402 で切り替え、冷却がファイルに残り、次のプロセスでは失敗したモデルを呼ばない。429 の `retry-after` の秒数だけ冷却する。pi が無ければ再試行せず `run_failed` |
+| pi 拡張 → `PiRegistryLlm` → `ctx.modelRegistry` | 偽の modelRegistry | ツールが契約どおりの結果を返す。503 で切り替える。principal `agent` が記録される |
+| `OpenRouterEmbedder` → `/embeddings` | ローカルの HTTP サーバ | Bearer 認証。index 順に並べ直す。同時実行数の制限が埋め込みにも効く |
+| コンテナと egress | 実際の compose（CI の `container` ジョブ） | 非 root・読み取り専用・capability 0・`data/` の外へは書けない・RBAC。OpenRouter にはプロキシ経由で届き、他のホストと直接の通信は届かない |
+
+CI（`.github/workflows/ci.yml`）は Node 24 と 26 で型検査とテストを回し、イメージを組んで `scripts/ci-container-check.sh` を実行する。このスクリプトは使い捨ての `BRAINSTORM_DATA` を使うので、手元で回しても `./data` の履歴を汚さない。
+
+### 残る前提
+
+- pi が `OPENROUTER_API_KEY` と `HTTPS_PROXY` を読むこと（偽 pi では確かめられない）。実鍵で `docker compose run --rm brainstorm run` を 1 回回して確かめる。
+- `NODE_USE_ENV_PROXY` は Node 24.5 以降が必要。イメージは `node:24` の最新を使う。

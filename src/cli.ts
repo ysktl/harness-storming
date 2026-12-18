@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmbedder } from "./adapters/embedder.ts";
 import { MockLlm, PiCliLlm } from "./adapters/llm.ts";
-import { buildLlmStack } from "./adapters/router.ts";
+import { buildLlmStack, withLimits } from "./adapters/router.ts";
 import { actorFor, authorize, humanPrincipal } from "./agent/authz.ts";
 import { loadConfig } from "./harness/config.ts";
 import { parse as parseYaml } from "yaml";
@@ -162,7 +162,8 @@ function readBrief(path: string): Record<string, unknown> {
 /** モデル呼び出しの層: RoutedLlm → RateLimitedLlm → pi（モックなら流量制限なし）。 */
 function llmStack(maxCalls: number | null = null) {
   const inner = values.mock ? new MockLlm() : new PiCliLlm({ timeoutMs: config.harness.llm_timeout_ms });
-  return buildLlmStack(inner, config.harness, { rateLimit: !values.mock, maxCalls });
+  // モックは冷却状態を保存しない（実モデルの記録を汚さない）。
+  return buildLlmStack(inner, config.harness, { rateLimit: !values.mock, maxCalls, ...(values.mock ? {} : { persist: store.healthPersistence() }) });
 }
 
 /** --brief と --theme / --constraint / --audience / --offline を合わせた依頼。 */
@@ -178,10 +179,11 @@ function requestParams(): Record<string, unknown> {
 }
 
 async function run(): Promise<number> {
+  const { llm, limiter } = llmStack();
   const deps: RunDeps = {
     config,
-    llm: llmStack().llm,
-    embedder,
+    llm,
+    embedder: withLimits(embedder, limiter),
     store,
     ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }),
     onProgress: progressPrinter((l) => process.stderr.write(l), Boolean(process.stderr.isTTY)),
@@ -209,7 +211,7 @@ async function loop(): Promise<number> {
   if (values["run-id"] !== undefined) throw new AgentError("invalid_input", "loop names its runs <loop_id>-<n>; --run-id is not accepted", { field: "run-id" });
   authorize(actor, "loop");
   const maxCalls = num("max-calls", values["max-calls"]) ?? config.harness.loop.max_calls;
-  const { llm, budget } = llmStack(maxCalls);
+  const { llm, budget, limiter } = llmStack(maxCalls);
   // 1 回目の Ctrl-C は新しい run を始めない。2 回目は実行中の run も中断する。
   const stop = new AbortController();
   const abort = new AbortController();
@@ -220,7 +222,7 @@ async function loop(): Promise<number> {
     } else abort.abort();
   };
   process.on("SIGINT", onSigint);
-  const deps: RunDeps = { config, llm, embedder, store, signal: abort.signal, ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }) };
+  const deps: RunDeps = { config, llm, embedder: withLimits(embedder, limiter), store, signal: abort.signal, ...(values.mock ? {} : { fetchFeed: httpFeedFetcher }) };
   const params = {
     ...requestParams(),
     ...(values.runs !== undefined ? { runs: num("runs", values.runs) } : {}),

@@ -232,7 +232,7 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
 
   // 当たりやすい軸の重み付け: 選出 top_k の平均スコアを報酬にする（人手の accept で +1 が加わる）。
   const reward = selection.top.length > 0 ? selection.top.reduce((s, x) => s + x.scores.total, 0) / selection.top.length : 0;
-  store.saveStats(applyReward(store.loadStats(), facets, reward, 1));
+  store.updateStats((stats) => applyReward(stats, facets, reward, 1));
   refreshClusters(store, embedder, config, now());
 
   return { record, selected: [...selection.top, ...selection.wildcards].map((s) => ideas[ids.indexOf(s.id)]!) };

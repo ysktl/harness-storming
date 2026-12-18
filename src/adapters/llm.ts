@@ -3,7 +3,7 @@ import { Rng } from "../harness/rng.ts";
 import type { ChatPrompt, LlmClient, LlmOptions } from "../harness/types.ts";
 
 /** pi 子プロセスに渡してよい環境変数。ホストにある他サービスの認証情報は渡さない。 */
-const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LANGUAGE|TZ|TMPDIR|LC_\w+|XDG_\w+|PI_\w+|OPENROUTER_API_KEY|NODE_EXTRA_CA_CERTS|SSL_CERT_(FILE|DIR)|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy)$/;
+const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LANGUAGE|TZ|TMPDIR|LC_\w+|XDG_\w+|PI_\w+|OPENROUTER_API_KEY|NODE_EXTRA_CA_CERTS|NODE_USE_ENV_PROXY|SSL_CERT_(FILE|DIR)|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy)$/;
 
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([k, v]) => v !== undefined && ENV_ALLOW.test(k)));
@@ -38,7 +38,11 @@ export class PiCliLlm implements LlmClient {
       let err = "";
       child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
       child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
-      child.on("error", (e) => reject(new Error(`pi ${model}: ${e.message}`)));
+      child.on("error", (e: NodeJS.ErrnoException) => {
+        // pi が見つからない・実行できないのは設定の誤りなので、再試行も別モデルへの切替もしない。
+        const err = Object.assign(new Error(`pi ${model}: ${e.message}`), { retryable: !(e.code === "ENOENT" || e.code === "EACCES") });
+        reject(err);
+      });
       child.on("close", (code) => {
         if (code === 0 && out.trim()) resolve(out.trim());
         else reject(new Error(`pi ${model} exited ${code}: ${(err || out).trim().slice(0, 400)}`));

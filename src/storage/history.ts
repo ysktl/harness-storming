@@ -2,6 +2,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join } from "node:path";
 import { applyReward } from "../layers/facet_sampler.ts";
 import type { ClusterCache, FacetStats, HistoryEvent, ReviewRecord, RunRecord, VectorEntry } from "../harness/types.ts";
+import { withFileLock } from "./lock.ts";
+
+/** モデル ID → 冷却が明ける時刻（epoch ms）。 */
+export type ModelHealth = Record<string, number>;
 
 function readJsonl<T>(path: string): T[] {
   if (!existsSync(path)) return [];
@@ -87,7 +91,7 @@ export class HistoryStore {
       ...(opts.actor ? { actor: opts.actor } : {}),
     });
     if (status === "accepted" && !wasAccepted) {
-      this.saveStats(applyReward(this.loadStats(), found.run.facets, 1, 0));
+      this.updateStats((stats) => applyReward(stats, found.run.facets, 1, 0));
     }
     return { ...found.idea, status };
   }
@@ -109,6 +113,42 @@ export class HistoryStore {
 
   saveStats(stats: FacetStats): void {
     writeJsonAtomic(this.path("facet_stats.json"), stats);
+  }
+
+  /** 読んで更新して書くまでをロックの中で行う。複数プロセスの loop が同時に報酬を足しても失われない。 */
+  updateStats(update: (stats: FacetStats) => FacetStats): FacetStats {
+    return withFileLock(this.path("facet_stats.json"), () => {
+      const next = update(this.loadStats());
+      this.saveStats(next);
+      return next;
+    });
+  }
+
+  /** RoutedLlm に渡す保存先（model_health.json）。 */
+  healthPersistence(): { load(now: number): ModelHealth; save(update: ModelHealth, now: number): void } {
+    return { load: (now) => this.loadModelHealth(now), save: (update, now) => void this.mergeModelHealth(update, now) };
+  }
+
+  /** 冷却中のモデル（明けたものは除く）。 */
+  loadModelHealth(now = Date.now()): ModelHealth {
+    const p = this.path("model_health.json");
+    if (!existsSync(p)) return {};
+    try {
+      const raw = JSON.parse(readFileSync(p, "utf8")) as ModelHealth;
+      return Object.fromEntries(Object.entries(raw).filter(([, t]) => typeof t === "number" && t > now));
+    } catch {
+      return {}; // 壊れていたら冷却なしとして扱う（次の書き込みで直る）
+    }
+  }
+
+  /** 冷却を足す。他プロセスの記録と合わせ、遅い方の時刻を残す。 */
+  mergeModelHealth(update: ModelHealth, now = Date.now()): ModelHealth {
+    return withFileLock(this.path("model_health.json"), () => {
+      const merged = this.loadModelHealth(now);
+      for (const [m, t] of Object.entries(update)) if (t > (merged[m] ?? 0)) merged[m] = t;
+      writeJsonAtomic(this.path("model_health.json"), merged);
+      return merged;
+    });
   }
 
   loadClusters(embedderId: string): ClusterCache | null {

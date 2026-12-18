@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # モック LLM・偽 pi（tests/fixtures/fake-pi.ts）・偽 OpenRouter で、実モデルを呼ぶ経路を通しで確かめる
+      - run: npm test
+
+  container:
+    name: sandbox container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (without pi)
+        run: docker build --build-arg INSTALL_PI=0 -t harness-storming:local .
+      - name: Check the sandbox and the egress proxy
+        run: scripts/ci-container-check.sh

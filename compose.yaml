@@ -5,6 +5,9 @@
 #   docker compose run --rm brainstorm run --theme "地域交通"
 #   docker compose run --rm brainstorm loop --runs 20 --concurrency 3
 #   docker compose run --rm brainstorm-offline              # ネットワーク無しでモック実行
+#
+# brainstorm は外へ出られない内部ネットワーク（sandbox）にだけいて、外向き通信は egress-proxy を通る。
+# egress-proxy が通すのは EGRESS_ALLOW のホストと config/seeds.yaml の rss ソースのホストだけ。
 x-hardening: &hardening
   image: harness-storming:local
   user: "1000:1000"
@@ -16,24 +19,48 @@ x-hardening: &hardening
   cpus: 2
   tmpfs:
     - /tmp:rw,noexec,nosuid,nodev,size=64m
+
+x-app: &app
+  <<: *hardening
   volumes:
-    - ./data:/app/data:rw              # 書けるのはここだけ
+    - ${BRAINSTORM_DATA:-./data}:/app/data:rw   # 書けるのはここだけ（BRAINSTORM_DATA で別の履歴を使える）
     - ./config:/app/config:ro          # 権限表（rbac.yaml）を実行中に書き換えさせない
+  environment: &app-env
+    BRAINSTORM_PRINCIPAL: sandbox      # config/rbac.yaml の principal
 
 services:
   brainstorm:
-    <<: *hardening
+    <<: *app
     build: .
+    networks: [sandbox]
+    depends_on: [egress-proxy]
     environment:
-      BRAINSTORM_PRINCIPAL: sandbox    # config/rbac.yaml の principal
+      <<: *app-env
+      HTTPS_PROXY: http://egress-proxy:3128
+      HTTP_PROXY: http://egress-proxy:3128
+      NODE_USE_ENV_PROXY: "1"          # Node の fetch と http に HTTPS_PROXY を使わせる（pi の子プロセスにも渡す）
     secrets: [openrouter_api_key]
 
-  brainstorm-offline:
+  egress-proxy:
     <<: *hardening
-    network_mode: none
+    networks: [sandbox, egress]
+    volumes:
+      - ./config:/app/config:ro
     environment:
-      BRAINSTORM_PRINCIPAL: sandbox
+      EGRESS_ALLOW: openrouter.ai
+    entrypoint: ["node", "--permission", "--allow-fs-read=/app", "/app/src/sandbox/egress_proxy.ts"]
+    mem_limit: 256m
+    cpus: 0.5
+
+  brainstorm-offline:
+    <<: *app
+    network_mode: none
     command: ["run", "--mock", "--offline"]
+
+networks:
+  sandbox:
+    internal: true                     # ここからは外に出られない
+  egress: {}
 
 secrets:
   openrouter_api_key:

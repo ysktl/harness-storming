@@ -17,7 +17,7 @@
 import { fileURLToPath } from "node:url";
 import { createEmbedder } from "../../../src/adapters/embedder.ts";
 import { MockLlm } from "../../../src/adapters/llm.ts";
-import { buildLlmStack } from "../../../src/adapters/router.ts";
+import { buildLlmStack, withLimits } from "../../../src/adapters/router.ts";
 import { AGENT_PRINCIPAL, type Actor, actorFor, authorize, humanPrincipal } from "../../../src/agent/authz.ts";
 import { AgentError } from "../../../src/agent/contract.ts";
 import { AGENT_TOOLS, runTool } from "../../../src/agent/tools.ts";
@@ -113,6 +113,8 @@ function parseCommandArgs(args: string): Invocation {
 
 function storeFor(): { config: ReturnType<typeof loadConfig>; store: HistoryStore } {
   const config = loadConfig(ROOT);
+  // テストや別の履歴で使うときの保存先（CLI の --data に当たる）。
+  if (process.env.BRAINSTORM_DATA_DIR) config.harness.data_dir = process.env.BRAINSTORM_DATA_DIR;
   return { config, store: new HistoryStore(config.harness.data_dir) };
 }
 
@@ -122,11 +124,11 @@ function humanActor(): Actor {
 }
 
 /** 冷却状態とレート制限の枠を、拡張が生きている間は呼び出しをまたいで共有する。 */
-const stacks = new WeakMap<ModelRegistry, LlmClient>();
-function routedLlm(registry: ModelRegistry, config: ReturnType<typeof loadConfig>): LlmClient {
-  let llm = stacks.get(registry);
-  if (!llm) stacks.set(registry, (llm = buildLlmStack(new PiRegistryLlm(registry), config.harness, { rateLimit: true }).llm));
-  return llm;
+const stacks = new WeakMap<ModelRegistry, ReturnType<typeof buildLlmStack>>();
+function llmStackFor(registry: ModelRegistry, config: ReturnType<typeof loadConfig>, store: HistoryStore): ReturnType<typeof buildLlmStack> {
+  let stack = stacks.get(registry);
+  if (!stack) stacks.set(registry, (stack = buildLlmStack(new PiRegistryLlm(registry), config.harness, { rateLimit: true, persist: store.healthPersistence() })));
+  return stack;
 }
 
 function runDepsFor(ctx: Ctx, opts: { mock: boolean; offline: boolean; signal?: AbortSignal; onProgress: (stage: string, msg: string) => void }): RunDeps {
@@ -136,10 +138,11 @@ function runDepsFor(ctx: Ctx, opts: { mock: boolean; offline: boolean; signal?: 
     if (!key) throw new Error("no OpenRouter credentials in pi");
     return key;
   });
+  const stack = opts.mock ? null : llmStackFor(ctx.modelRegistry, config, store);
   return {
     config,
-    llm: opts.mock ? new MockLlm() : routedLlm(ctx.modelRegistry, config),
-    embedder,
+    llm: stack ? stack.llm : new MockLlm(),
+    embedder: withLimits(embedder, stack?.limiter ?? null),
     store,
     ...(opts.mock || opts.offline ? {} : { fetchFeed: httpFeedFetcher }),
     ...(opts.signal ? { signal: opts.signal } : {}),
