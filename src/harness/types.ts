@@ -80,6 +80,10 @@ export type RunRecord = {
   run_id: string;
   ts: string;
   theme: string | null;
+  /** 依頼者のハード条件。この項目が追加される前の履歴には無い。 */
+  constraints?: string[];
+  /** 想定利用者。この項目が追加される前の履歴には無い。 */
+  audience?: string | null;
   seeds: Seed[];
   facets: FacetDraw;
   config_digest: string;
@@ -91,6 +95,8 @@ export type ReviewRecord = {
   type: "review";
   idea_id: string;
   status: "accepted" | "rejected";
+  /** 任意の短い理由。この項目が追加される前の履歴には無い。 */
+  reason?: string;
   ts: string;
 };
 

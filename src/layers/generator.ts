@@ -64,10 +64,18 @@ export function normalizeIdea(raw: unknown): Idea | null {
 
 export type DivergeContext = {
   theme: string | null;
+  constraints: readonly string[];
+  audience: string | null;
   seeds: Seed[];
   facets: FacetDraw;
   n: number;
 };
+
+/** 依頼者のハード条件。発散軸より優先されることをプロンプト上で明示する。 */
+function formatRequirements(ctx: DivergeContext): string {
+  const lines = [`- 想定利用者: ${ctx.audience ?? "（指定なし）"}`, "- 必須条件:", ...(ctx.constraints.length > 0 ? ctx.constraints.map((c) => `  - ${c}`) : ["  - （なし）"])];
+  return lines.join("\n");
+}
 
 function divergeVars(ctx: DivergeContext): Record<string, string> {
   return {
@@ -79,6 +87,7 @@ function divergeVars(ctx: DivergeContext): Record<string, string> {
     constraint: ctx.facets.constraint,
     operator: ctx.facets.operator,
     anti_patterns: formatList(ctx.facets.anti_patterns),
+    requirements: formatRequirements(ctx),
   };
 }
 

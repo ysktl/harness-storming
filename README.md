@@ -1,23 +1,23 @@
 # pi Auto-Brainstorming Harness
 
-[pi](https://github.com/earendil-works) を基盤に、テーマなしでも毎回違うアイデアを自動で出し続けるブレインストーミング・ハーネスです。
+An automated brainstorming harness built on [pi](https://github.com/earendil-works). It keeps generating varied ideas, even without a user-supplied theme.
 
-temperature を上げてランダムにするのではなく、次の 4 層で多様性を作ります。
+Instead of relying on a high temperature for randomness, it creates diversity in four layers:
 
-1. **外部シード**: ニュース RSS・統計・異業種の仕組みなどから、毎回ちがう「発想の手がかり」を取り込む。
-2. **発散軸の抽選**: 対象・介入の型・制約・思考オペレータの 4 軸を独立に抽選し、探索する方向を決める。
-3. **生成と反発**: 複数モデルで自由に発散させ、過去の案と似すぎた案を捨てる。よく出る型は禁止パターンとして次回に渡す。
-4. **評価と記録**: 「誰の・どのコストを・どう減らすか」が揃った案だけを採点し、上位 3 件と、あえて外した Wildcard 1 件を残す。
+1. **External seeds:** Bring in fresh prompts from news feeds, statistics, and practices from other industries.
+2. **Divergence facets:** Independently sample four axes—target, intervention, constraint, and thinking operator—to set the direction of exploration.
+3. **Generation and repulsion:** Generate ideas with multiple models and discard ideas that are too similar to earlier ones. Frequently recurring patterns become anti-patterns for future runs.
+4. **Evaluation and record keeping:** Score ideas that explain whose costs they reduce and how. Keep the top three and one deliberately unconventional wildcard.
 
-設計の詳細は [docs/plan.md](docs/plan.md)、元の仕様は [pi_auto_brainstorming_harness_claude_code_spec.md](pi_auto_brainstorming_harness_claude_code_spec.md) を参照してください。
+See [docs/plan.md](docs/plan.md) for the design and [the original specification](pi_auto_brainstorming_harness_claude_code_spec.md). The [Japanese README](README.ja.md) is also available.
 
-## 必要なもの
+## Requirements
 
-- Node.js 24 以上（`.ts` を直接実行します）
-- `pi` CLI と、使うモデルのプロバイダ認証（既定設定は OpenRouter の無料モデル）
-  - 確認: `pi auth check --provider openrouter`
+- Node.js 24 or later (runs `.ts` files directly)
+- The `pi` CLI and provider credentials for the models you use (the default configuration uses free OpenRouter models)
+  - Check credentials with `pi auth check --provider openrouter`
 
-## セットアップ
+## Setup
 
 ```bash
 git clone https://github.com/ysktl/harness-storming.git
@@ -25,134 +25,172 @@ cd harness-storming
 npm install
 ```
 
-まずネットワークもモデルも使わないモック実行で動作を確認できます。
+You can first check the pipeline with a mock run that uses neither the network nor a model:
 
 ```bash
 node src/cli.ts run --mock --offline
 ```
 
-## 使い方
+## Usage
 
-### CLI で実行する
+### Run from the CLI
 
 ```bash
-node src/cli.ts run                       # 完全自動（テーマなし）
-node src/cli.ts run --theme "地方の移動"    # テーマを指定
-node src/cli.ts run --run-id my-run-01    # run_id を指定（シードと軸の抽選を再現できる）
-node src/cli.ts run --offline             # RSS を使わず静的シードだけで実行
-node src/cli.ts run --json                # 結果を JSON で出力
+node src/cli.ts run                          # Fully automatic, without a theme
+node src/cli.ts run --theme "local transport" # Set a theme
+node src/cli.ts run --run-id my-run-01        # Name the run; an existing run_id returns the stored result
+node src/cli.ts run --offline                 # Use static seeds instead of RSS
+node src/cli.ts run --json                    # Print results as JSON (schema brainstorm.run.v1)
+
+# Hard requirements and intended users are passed to the generator
+node src/cli.ts run --theme "local transport" \
+  --constraint "no smartphone required" --constraint "budget under 100k JPY" \
+  --audience "elderly people living alone"
 ```
 
-出力例:
+Example output:
 
 ```text
 run_id: live-cli-1
-seeds: [rss:news-nhk] 台風13号 影響は長時間続く … | [statistics] 公立小中学校の教員の多くが月 45 時間超の時間外勤務
-facets: 副業で小規模に事業を回す個人 / 共有・相互扶助に置き換える / 人口 5,000 人未満の地域 / 反転（前提や主客を逆にする）
+seeds: [rss:news-nhk] Typhoon No. 13 impacts will continue for some time … | [statistics] Many public school teachers work over 45 hours of overtime a month
+facets: Individuals running small side businesses / Replace with sharing and mutual aid / Communities with fewer than 5,000 residents / Inversion (flip assumptions or roles)
 ideas: 15 generated, 0 repelled, 0 not viable
 
-子育てタスク共有カレンダー  (live-cli-1:7)
+Shared childcare task calendar  (live-cli-1:7)
   …
-  誰の: 子育て中の事業主と非子育て層 / どのコスト: 時間 / どう: …
+  Who: Entrepreneurs with children and people without children / Cost: time / How: …
   total 0.69  novelty 0.59  feasibility 0.70  impact 0.80  maxSim 0.22
 
-[WILDCARD] 互い天候緩衡貯蓄サークル  (live-cli-1:2)
+[WILDCARD] Mutual weather-buffer savings circle  (live-cli-1:2)
   …
 ```
 
-無料モデルでは 1 回の実行に数分かかります。進行状況は標準エラーに表示されます。
+Free models can take several minutes per run. Progress is printed to standard error.
 
-### 採否をつける
+### Review ideas
 
-選ばれた案は `pending` で保存されます。良い案を `accept` すると、その実行で使われた発散軸が次回から選ばれやすくなります。
+Selected ideas are saved as `pending`. Accepting an idea makes the facets used for that run more likely to be sampled in future runs.
 
 ```bash
-node src/cli.ts review live-cli-1:7 accept
+node src/cli.ts review live-cli-1:7 accept --reason "cheap to pilot"
 node src/cli.ts review live-cli-1:2 reject
 ```
 
-### 履歴と飽和クラスタを見る
+### Browse history and saturation clusters
 
 ```bash
-node src/cli.ts history --limit 5     # 直近の実行と選出案
-node src/cli.ts clusters --refresh    # よく出る型（次回の禁止パターン）
+node src/cli.ts history --limit 5     # Recent runs and selected ideas
+node src/cli.ts clusters --refresh    # Common patterns (anti-patterns for the next run)
+node src/cli.ts search --query "childcare" --min-score 0.6   # Search past ideas (no model calls)
+node src/cli.ts show live-cli-1:7     # Full idea with seeds, facets, scores and review log
 ```
 
-### pi の中で使う
+`search` returns pending and accepted ideas by default; add `--status rejected` to include discarded candidates.
+
+### Scripting with `--json`
+
+`run`, `search`, `show` and `review` accept `--json`. Standard output then contains only one JSON document, and progress goes to standard error. Each document carries a versioned `schema` field (`brainstorm.run.v1`, `brainstorm.search.v1`, `brainstorm.idea.v1`, `brainstorm.review.v1`). Failures print `brainstorm.error.v1`:
+
+```json
+{ "schema": "brainstorm.error.v1", "error": { "code": "not_found", "message": "unknown idea_id: nope:0 …", "field": "idea_id" } }
+```
+
+| Exit code | Meaning | Error codes |
+|---:|---|---|
+| 0 | Success | |
+| 1 | The run failed or was cancelled | `run_failed`, `aborted` |
+| 2 | Invalid input or an option this version does not support | `invalid_input`, `unsupported_option` |
+| 3 | Unknown ID, or a `run_id` reused with different inputs | `not_found`, `run_id_conflict` |
+
+Scores in the output are estimates by the scoring model, not measurements.
+
+### Use inside pi
 
 ```bash
 pi -e .pi/extensions/brainstorm/index.ts
 ```
 
-pi の中で次のコマンドが使えます。エージェントからは `brainstorm` ツールとして呼べます。
+Inside pi, use these commands:
 
-| コマンド | 内容 |
+| Command | Description |
 |---|---|
-| `/brainstorm [テーマ] [--run-id ID] [--mock] [--offline]` | パイプラインを実行し、結果を表示する |
-| `/brainstorm-review <idea_id> accept\|reject` | 採否を記録する |
+| `/brainstorm [theme] [--run-id ID] [--mock] [--offline]` | Run the pipeline and show results |
+| `/brainstorm-review <idea_id> accept\|reject [reason]` | Record your decision |
 
-このプロジェクトを pi で信頼済みにすると、`.pi/extensions/` から自動で読み込まれます。
+Agents can call these tools. Each returns the same JSON as the CLI `--json` output; errors are returned as `brainstorm.error.v1` results.
 
-pi 拡張から実行すると `temperature` と `max_tokens` が設定どおりに効きます。CLI はモデル既定値になるため、出力上限の小さいモデルは拡張から使ってください。
-
-## 設定
-
-設定は `config/` の 3 ファイルです。読み込み時に検証され、誤りがあればファイル名と項目名つきで止まります。
-
-| ファイル | 内容 |
-|---|---|
-| `config/harness.yaml` | 生成・批評・採点に使うモデル、temperature、類似度閾値、選出数、埋め込み方式 |
-| `config/facets.yaml` | 4 つの発散軸の候補と事前重み |
-| `config/seeds.yaml` | 外部シードのソース（`list` / `tuple` / `rss`）と重み |
-
-よく変える項目:
-
-| 項目 | 既定 | 意味 |
+| Tool | Side effects | Description |
 |---|---|---|
-| `generator_models` | 無料モデル 2 つ | 生成に使う pi のモデル ID（`provider/model`）。複数指定で異種モデル生成 |
-| `temperature` | 0.9 | 1.2 を超える値は拒否されます。多様性はシードと軸で稼ぎます |
-| `similarity_threshold` | 0.82 | 過去案との類似度がこれ以上なら捨てる |
-| `min_candidates` | 6 | 残った案がこれ未満なら、既出案を避けるよう追加で発散させる |
-| `selection.top_k` / `wildcards` | 3 / 1 | 残す案の数 |
-| `embedding.provider` | `hash` | `hash`（ローカル、API 不要）または `openrouter`（意味的な類似を検出、クレジットが必要） |
+| `brainstorm` | Calls models; appends to history | Generate ideas. Takes `theme`, `constraints`, `audience`, `run_id` and `offline`. Unsupported conditions such as `goals` or `idea_count` are rejected instead of being ignored. |
+| `search_ideas` | None | Filter past ideas by keywords, theme, tag, status, minimum score or run, with paging. |
+| `get_idea` | None | Get one idea with its provenance and review log. |
+| `review_idea` | Appends to history | Record a user's accept or reject with an optional reason. |
 
-モデル ID は `pi --list-models <検索語>` で確認できます。
+The tool definitions live in `src/agent/tools.ts` and do not depend on pi, so other agent runtimes can reuse them.
 
-## 保存されるデータ
+Once you trust this project in pi, the extension under `.pi/extensions/` loads automatically.
 
-実行結果は `data/` に保存されます（git 管理外）。
+When run as a pi extension, `temperature` and `max_tokens` are applied as configured. The CLI uses model defaults, so use the extension for models with lower output limits.
 
-| ファイル | 内容 |
+## Configuration
+
+Configuration lives in three files under `config/`. Files are validated when loaded; errors identify the file and setting.
+
+| File | Contents |
 |---|---|
-| `history.jsonl` | 実行ごとのシード・軸・全アイデア・スコア・採否。棄却理由（`similarity` / `viability` / `not_selected`）も残る |
-| `vectors.jsonl` | 各アイデアの埋め込み。次回以降の類似度判定に使う |
-| `clusters.json` | 飽和クラスタ（禁止パターン）のキャッシュ |
-| `facet_stats.json` | 発散軸ごとの成績。抽選の重み付けに使う |
+| `config/harness.yaml` | Models for generation, critique, and scoring; temperature; similarity threshold; selection counts; embedding method |
+| `config/facets.yaml` | Candidates and prior weights for the four divergence axes |
+| `config/seeds.yaml` | External seed sources (`list`, `tuple`, `rss`) and their weights |
 
-`data/` を消すと履歴なしの状態から始まります。別の履歴を使い分けたいときは `--data <dir>` を指定します。
+Frequently changed settings:
 
-## 再現と監査
+| Setting | Default | Description |
+|---|---:|---|
+| `generator_models` | Two free models | pi model IDs (`provider/model`) used for generation. Multiple models enable mixed-model generation. |
+| `temperature` | `0.9` | Values above `1.2` are rejected. Diversity comes from seeds and facets. |
+| `similarity_threshold` | `0.82` | Ideas at or above this similarity to earlier ideas are discarded. |
+| `min_candidates` | `6` | If fewer ideas pass, generate more while avoiding existing ideas. |
+| `selection.top_k` / `wildcards` | `3` / `1` | Number of ideas to keep. |
+| `embedding.provider` | `hash` | `hash` is local and needs no API; `openrouter` detects semantic similarity and requires credits. |
 
-- 同じ `run_id` なら同じシードが選ばれます（RSS を使わない場合）。発散軸はその時点の `facet_stats.json` にも左右されます。
-- RSS の見出しは取得した本文ごと `history.jsonl` に残ります。`--replay-seeds <run_id>` でその実行と同じシードを使って再実行できます。
+Find model IDs with `pi --list-models <search term>`.
 
-## トラブルシューティング
+## Stored data
 
-| 症状 | 対処 |
+Run data is saved under `data/` (excluded from git).
+
+| File | Contents |
 |---|---|
-| `402 … requires more credits` | モデルのクレジット不足。`generator_models` を `:free` のモデルに変えるか、クレジットを追加する |
-| `429 … rate-limited upstream` | 無料モデルの混雑。時間をおくか別モデルに変える。失敗したモデルは記録され、他のモデルで実行は続く |
-| `Response was truncated` | モデルの出力上限。`ideas_per_model` を減らすか、pi 拡張から実行して `max_tokens` を効かせる |
-| `seed source … unavailable` | RSS 取得に失敗。静的シードで自動的に代替される |
-| `all generator models failed` | すべてのモデルが失敗。ログは `history.jsonl` に残る。`pi auth check` で認証を確認する |
+| `history.jsonl` | Seeds, facets, all ideas, scores, and decisions for each run. Rejection reasons (`similarity`, `viability`, `not_selected`) are retained. |
+| `vectors.jsonl` | Idea embeddings used for similarity checks in later runs. |
+| `clusters.json` | Cache of saturated clusters (anti-patterns). |
+| `facet_stats.json` | Performance statistics for facets, used to adjust sampling weights. |
 
-## 開発
+Delete `data/` to start without history. Use `--data <dir>` to keep separate histories.
+
+## Reproducibility and audit
+
+- A `run_id` that already has a successful run returns that stored result without calling models. Reusing it with a different theme, constraints or audience fails with `run_id_conflict`.
+- On a fresh history, the same `run_id` selects the same seeds when RSS is not used. Facet sampling also depends on the current `facet_stats.json`.
+- RSS headlines and their retrieved text are stored in `history.jsonl`. Use `--replay-seeds <run_id>` to rerun with the same seeds.
+
+## Troubleshooting
+
+| Symptom | Resolution |
+|---|---|
+| `402 … requires more credits` | The model has insufficient credits. Change `generator_models` to `:free` models or add credits. |
+| `429 … rate-limited upstream` | A free model is busy. Wait or switch models. Failed models are recorded and the run continues with others. |
+| `Response was truncated` | The model's output limit was reached. Reduce `ideas_per_model` or run from the pi extension to apply `max_tokens`. |
+| `seed source … unavailable` | RSS could not be fetched. Static seeds are used automatically. |
+| `all generator models failed` | Every model failed. Check the errors in `history.jsonl` and verify credentials with `pi auth check`. |
+
+## Development
 
 ```bash
-npm test            # 単体・パイプラインテスト（モック、ネットワーク不要）
-npm run typecheck   # 型検査
+npm test            # Unit and pipeline tests (mocked; no network required)
+npm run typecheck   # Type checking
 ```
 
-## ライセンス
+## License
 
 WTFPL

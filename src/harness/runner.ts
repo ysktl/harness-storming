@@ -13,6 +13,10 @@ import type { ClusterCache, Config, Embedder, Idea, IdeaRecord, LlmClient, LlmOp
 export type RunOptions = {
   runId?: string;
   theme?: string | null;
+  /** 依頼者のハード条件。生成プロンプトに必須条件として渡す。 */
+  constraints?: string[];
+  /** 想定利用者。生成プロンプトに渡す。 */
+  audience?: string | null;
   /** 監査・再実行用: ログに残ったシードをそのまま使う（外部取得しない）。 */
   replaySeeds?: Seed[];
 };
@@ -92,7 +96,9 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
   const facets = sampleFacets(rng.fork("facets"), config.facets, store.loadStats(), antiPatterns);
   state.log(`target=${facets.target} / intervention=${facets.intervention} / constraint=${facets.constraint} / operator=${facets.operator}`);
 
-  const ctx: DivergeContext = { theme: opts.theme ?? null, seeds, facets, n: h.ideas_per_model };
+  const constraints = opts.constraints ?? [];
+  const audience = opts.audience ?? null;
+  const ctx: DivergeContext = { theme: opts.theme ?? null, constraints, audience, seeds, facets, n: h.ideas_per_model };
   const historyIndex = store.loadVectors(embedder.id, h.history_window).map((v) => v.vector);
   const pool: PoolEntry[] = [];
   const passedVectors = () => pool.filter((p) => p.reject === null).map((p) => p.vector);
@@ -175,6 +181,8 @@ export async function runBrainstorm(opts: RunOptions, deps: RunDeps): Promise<Ru
     run_id: runId,
     ts: now().toISOString(),
     theme: opts.theme ?? null,
+    constraints,
+    audience,
     seeds,
     facets,
     config_digest: configDigest(config),
