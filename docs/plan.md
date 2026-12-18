@@ -108,14 +108,14 @@
 - `anti_patterns` = 設定の静的リスト ∪ 飽和クラスタ上位 `top_m` のラベル。
 
 ### 4.4 生成・反発層（`generator.ts`, `repulsion.ts`）
-1. `generate.md` で自由記述の発散（背景・メカニズムまで書かせる）。モデルは `generator_models` の全件を順に使う（異種モデル生成）。
-2. `structure.md` で JSON 配列に構造化。コードフェンスや前置きが混じっても配列部分を抜き出して検証する。
+1. `generate.md` で自由記述の発散（背景・メカニズムまで書かせる）。1 案ごとに `### 案名`・本文・`誰の:`/`どのコスト:`/`どう:`/`型:` のラベル行で書かせる。モデルは `generator_models` の全件を順に使う（異種モデル生成）。
+2. 構造化。ラベル行の形で書かれていれば `parseLabeledIdeas` がコードで読み取り、モデルを呼ばない。ラベルが無い値は空のまま（成立条件で落ちる）。見出しが 1 つも無い出力だけを `structure.md` でモデルに JSON 配列へ構造化させる。コードフェンスや前置きが混じっても配列部分を抜き出して検証する。
 3. 埋め込みを作り、履歴索引（同じ埋め込み器の全件、または `history_window` 件）と、今回すでに通過した候補の両方に対して最大コサイン類似度を計算。`similarity_threshold`（0.82）以上は `rejected/similarity`。
 4. 通過候補が `min_candidates` 未満なら `critic.md` で再発散（既出候補と禁止タグを渡す）。最大 `critic_rounds` 回。
 5. 飽和クラスタ: 履歴ベクトルを貪欲リーダー法でクラスタリング（`cluster_threshold`）。サイズ `min_cluster_size` 以上を飽和とみなし、最も代表的なアイデアのタイトルと頻出タグをラベルにする。実行後に再計算して `clusters.json` を更新。
 
 ### 4.5 評価・記録層（`evaluator.ts`, `history.ts`）
-- **成立条件チェック（固定・必須）**: `who`（誰の）・`cost`（どのコストを）・`how`（どう減らすか）がすべて非空でなければ `rejected/viability`。LLM 評価の前に機械的に弾く。
+- **成立条件チェック（固定・必須）**: `who`（誰の）・`cost`（どのコストを）・`how`（どう減らすか）がすべて非空でなければ `rejected/viability`。`cost` が「時間」「心理的コスト」のような分類名だけなら空とみなす。LLM 評価の前に機械的に弾く。
 - **Scorer**: `evaluate.md` で novelty / feasibility / impact を 0–1 で採点。novelty は LLM 値と `1 - max_similarity` の平均。`total = Σ weight_i · score_i`（重みは `harness.yaml`）。
 - **選出**: `total` 上位 `top_k` 件。残りから「novelty が最も高く、かつ top_k との最大類似度が最も低い」1 件を wildcard（`wildcards` 件）にする。同点は idea_id 順で決定論的に解決。
 - **記録**: run イベントを追記し、ベクトルを索引へ追加し、軸統計を更新（trials+1、reward += 選出 top_k の平均 total）。`review accept` で該当 run の軸値に reward +1（同じ案の再 accept では二重加算しない）。

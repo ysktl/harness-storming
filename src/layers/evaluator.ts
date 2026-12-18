@@ -2,12 +2,15 @@ import type { HarnessConfig, Idea, LlmClient, LlmOptions, Scores } from "../harn
 import { extractJsonArray, renderPrompt } from "./generator.ts";
 import { maxSimilarity } from "./repulsion.ts";
 
+/** 「時間」「心理的コスト」「時間・金銭」のような分類名だけの値。どのコストかを言っていないので、無いものとみなす。 */
+const CATEGORY_ONLY = /^(?:(?:時間|金銭|お金|費用|経済|心理|精神|手間|労力|身体|体力)(?:的)?(?:な)?(?:コスト|負担|費用)?[・、,／/\s]*)+$|^(?:コスト|負担|ゼロ|なし|無し)$/;
+
 /**
  * 成立条件の最小スキーマ（固定・設定で無効化不可）:
  * 「誰の・どのコストを・どう減らすか」が揃っていない案は評価前に棄却する。
  */
 export function checkViability(idea: Idea): { ok: true } | { ok: false; missing: string[] } {
-  const missing = (["who", "cost", "how"] as const).filter((k) => idea[k].trim().length < 2);
+  const missing = (["who", "cost", "how"] as const).filter((k) => idea[k].trim().length < 2 || (k === "cost" && CATEGORY_ONLY.test(idea[k].trim())));
   return missing.length === 0 ? { ok: true } : { ok: false, missing };
 }
 
